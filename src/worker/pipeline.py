@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import secrets
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from src.domain.enums import (
 from src.domain.exceptions import BotError
 from src.domain.models import (
     MediaProbeResult,
+    PickedVideoItem,
     UploadProfile,
     UploadResult,
     UploadRunRecord,
@@ -52,6 +53,7 @@ class ImportSummary:
     imported_count: int
     skipped_duplicates: int
     failed_count: int
+    imported_filenames: tuple[str, ...] = ()
 
 
 @dataclass
@@ -110,16 +112,29 @@ class UploadPipelineService:
     def import_from_picker_session(self, session_id: str) -> ImportSummary:
         """Streamt gewählte Picker-Videos per Temp-Datei nach Drive und persistiert Metadaten."""
         items = self._picker.list_video_items(session_id)
+        return self.import_picked_videos(session_id, items)
+
+    def import_picked_videos(
+        self,
+        session_id: str,
+        items: Sequence[PickedVideoItem],
+        progress_callback: Callable[[int, int, str], None] | None = None,
+    ) -> ImportSummary:
+        """Importiert eine bereits abgerufene Liste von Picker-Videos nach Drive Staging."""
+        total = len(items)
         if not items:
             self._picker.delete_session(session_id)
-            return ImportSummary(0, 0, 0, 0)
+            return ImportSummary(0, 0, 0, 0, ())
 
         folder_id = self._drive.ensure_staging_folder()
         imported = 0
         skipped = 0
         failed = 0
+        imported_names: list[str] = []
 
-        for item in items:
+        for idx, item in enumerate(items, start=1):
+            if progress_callback is not None:
+                progress_callback(idx, total, item.filename)
             if self._repo.is_already_uploaded(photos_media_id=item.media_id):
                 skipped += 1
                 continue
@@ -137,23 +152,25 @@ class UploadPipelineService:
                         mime_type=item.mime_type,
                         folder_id=folder_id,
                         photos_media_id=item.media_id,
-                        original_created_at=item.create_time or (probe_res.creation_time if probe_res else None),
+                        original_created_at=item.create_time
+                        or (probe_res.creation_time if probe_res else None),
                     )
                     self._repo.upsert_staged_video(
                         drive_file,
-                        width=probe_res.display_width if probe_res else None,
-                        height=probe_res.display_height if probe_res else None,
+                        width=probe_res.display_width if probe_res else item.width,
+                        height=probe_res.display_height if probe_res else item.height,
                         duration_seconds=probe_res.duration_seconds if probe_res else None,
                         fps=probe_res.fps if probe_res else item.fps,
                         content_sha256=sha256_hex,
                     )
                     imported += 1
+                    imported_names.append(item.filename)
             except Exception as exc:
                 failed += 1
                 logger.exception("Import von Picker-Video '%s' fehlgeschlagen: %s", item.filename, exc)
 
         self._picker.delete_session(session_id)
-        return ImportSummary(len(items), imported, skipped, failed)
+        return ImportSummary(total, imported, skipped, failed, tuple(imported_names))
 
     def sync_drive_queue(self) -> tuple[int, int]:
         """Synchronisiert alle Videos aus dem Drive-Staging-Ordner in die Queue-Tabelle."""

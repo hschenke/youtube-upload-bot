@@ -25,6 +25,7 @@ from src.security.sanitization import (
     sanitize_youtube_title,
     validate_email_address,
     validate_google_media_url,
+    validate_picker_open_url,
 )
 
 
@@ -78,6 +79,8 @@ def test_youtube_and_email_sanitization() -> None:
     assert "<" not in sanitize_youtube_description("Desc <tag>")
     assert sanitize_display_url("javascript:alert(1)") == "#"
     assert sanitize_display_url("https://youtube.com/shorts/abc") == "https://youtube.com/shorts/abc"
+    assert validate_picker_open_url("https://photos.google.com/picker/abc/autoclose").startswith("https://")
+    assert validate_picker_open_url("https://evil.example.com/picker") == "#"
     assert validate_email_address("holger@example.com") == "holger@example.com"
     assert mask_email_for_log("holger@example.com") == "ho***@example.com"
     with pytest.raises(InputValidationError):

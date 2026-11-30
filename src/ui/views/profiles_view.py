@@ -102,17 +102,18 @@ def render_profiles_view(settings: AppSettings, repository: SqlBotRepository) ->
     st.header("🎛️ Upload-Profile & KI-Prompts")
     profiles = repository.list_profiles()
     if profiles:
-        tabs = st.tabs([f"{'🟢' if p.enabled else '⚪'} {p.name}" for p in profiles])
-        for tab, profile in zip(tabs, profiles, strict=True):
-            with tab:
-                _render_profile_editor(profile, repository)
+        with st.container(border=True):
+            tabs = st.tabs([f"{'🟢' if p.enabled else '⚪'} {p.name}" for p in profiles])
+            for tab, profile in zip(tabs, profiles, strict=True):
+                with tab:
+                    _render_profile_editor(profile, repository)
 
-    st.divider()
-    with st.expander("➕ Neues Profil anlegen"), st.form("new_profile_form"):
-        new_name = st.text_input("Technischer Profilname (z. B. travel_reels)")
-        new_display = st.text_input("Anzeigename")
-        new_orient = st.selectbox("Orientierung", options=[o.value for o in VideoOrientation])
-        if st.form_submit_button("Profil anlegen"):
+    with st.container(border=True), st.expander("➕ Neues Profil anlegen"), st.form("new_profile_form"):
+        col_a, col_b, col_c = st.columns(3)
+        new_name = col_a.text_input("Technischer Profilname (z. B. travel_reels)")
+        new_display = col_b.text_input("Anzeigename")
+        new_orient = col_c.selectbox("Orientierung", options=[o.value for o in VideoOrientation])
+        if st.form_submit_button("Profil anlegen", type="primary"):
             clean = new_name.strip().lower().replace(" ", "_")
             if not clean:
                 st.error("Bitte einen Profilnamen angeben.")

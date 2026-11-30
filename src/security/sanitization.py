@@ -75,6 +75,16 @@ def sanitize_display_url(raw_url: str) -> str:
     return "#"
 
 
+def validate_picker_open_url(raw_url: str) -> str:
+    """Prüft, ob eine Picker-URL über HTTPS zu einer vertrauenswürdigen Google-Domain führt."""
+    cleaned = (raw_url or "").strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme == "https" and (host == "photos.google.com" or host.endswith(".google.com")):
+        return cleaned
+    return "#"
+
+
 def sanitize_youtube_text(raw_text: str, max_length: int, single_line: bool = False) -> str:
     """Entfernt spitze Klammern (`<`, `>`) und Steuerzeichen für die YouTube Data API."""
     cleaned = _CONTROL_CHARS_RE.sub("", str(raw_text or ""))

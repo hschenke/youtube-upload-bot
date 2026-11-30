@@ -21,57 +21,68 @@ from src.worker.github_dispatcher import GitHubActionsDispatcher
 from src.worker.pipeline import UploadPipelineService
 
 
-def _render_top_actions(
+def _render_controls_card(
     settings: AppSettings,
     repository: SqlBotRepository,
     profiles: list[UploadProfile],
-) -> None:
+) -> tuple[str, str]:
     profile_names = [p.name for p in profiles]
-    col1, col2, col3 = st.columns([1.1, 1.4, 1.5])
-    with col1:
-        if st.button("🔄 Drive-Ordner syncen", use_container_width=True):
-            try:
-                pipeline = UploadPipelineService(settings, repository)
-                scanned, missing = pipeline.sync_drive_queue()
-                st.success(f"Sync OK: {scanned} in Drive, {missing} fehlende übersprungen.")
-                st.rerun()
-            except BotError as exc:
-                st.error(f"Sync fehlgeschlagen: {exc}")
-    with col2:
-        chosen_profile = st.selectbox(
-            "Profil für Lauf",
-            options=["", *profile_names],
-            format_func=lambda x: "Alle aktiven Profile" if x == "" else x,
-        )
-    with col3:
-        dry_run = st.checkbox("Dry-Run (nur Simulation ohne YouTube-Upload)", value=True)
 
-    btn_dry, btn_live, btn_gh = st.columns([1.3, 1.3, 1.4])
-    with btn_dry:
-        if st.button("🧪 Testlauf (Dry-Run) direkt hier starten", type="primary", use_container_width=True):
-            _run_in_webapp(settings, repository, chosen_profile, dry_run=True)
-    with btn_live:
-        if st.button("🚀 Upload jetzt direkt in der Web-App starten", use_container_width=True):
-            _run_in_webapp(settings, repository, chosen_profile, dry_run=dry_run)
-    with btn_gh:
-        if st.button(
-            "☁️ GitHub-Worker anstoßen",
-            disabled=not settings.has_github_worker_configured,
-            help=(
-                "Optionaler Remote-Start auf GitHub Actions (benötigt GITHUB_TOKEN)."
-                if not settings.has_github_worker_configured
-                else "Startet den GitHub Actions Workflow asynchron."
-            ),
-            use_container_width=True,
-        ):
-            try:
-                GitHubActionsDispatcher(settings).trigger_upload_run(
-                    profile=chosen_profile,
-                    dry_run=dry_run,
-                )
-                st.success("GitHub Actions Workflow gestartet!")
-            except BotError as exc:
-                st.error(f"Workflow-Start fehlgeschlagen: {exc}")
+    with st.container(border=True):
+        col_prof, col_stat, col_sync = st.columns([1.8, 1.4, 1.3], vertical_alignment="bottom")
+        with col_prof:
+            chosen_profile = st.selectbox(
+                "Profil (Lauf & Filter-Vorschau)",
+                options=["", *profile_names],
+                format_func=lambda x: "Alle aktiven Profile" if x == "" else x,
+            )
+        with col_stat:
+            status_filter = st.selectbox(
+                "Status-Filter",
+                options=["alle", *(s.value for s in VideoQueueStatus)],
+            )
+        with col_sync:
+            if st.button("🔄 Drive-Ordner syncen", use_container_width=True):
+                try:
+                    pipeline = UploadPipelineService(settings, repository)
+                    scanned, missing = pipeline.sync_drive_queue()
+                    st.success(f"Sync OK: {scanned} in Drive, {missing} fehlende übersprungen.")
+                    st.rerun()
+                except BotError as exc:
+                    st.error(f"Sync fehlgeschlagen: {exc}")
+
+        btn_dry, btn_live, btn_gh = st.columns([1.5, 1.5, 1.5], vertical_alignment="center")
+        with btn_dry:
+            if st.button(
+                "🧪 Testlauf (Dry-Run) direkt hier",
+                type="primary",
+                use_container_width=True,
+            ):
+                _run_in_webapp(settings, repository, chosen_profile, dry_run=True)
+        with btn_live:
+            if st.button("🚀 Live-Upload jetzt starten", use_container_width=True):
+                _run_in_webapp(settings, repository, chosen_profile, dry_run=False)
+        with btn_gh:
+            if st.button(
+                "☁️ GitHub-Worker anstoßen",
+                disabled=not settings.has_github_worker_configured,
+                help=(
+                    "Optionaler Remote-Start auf GitHub Actions (benötigt GITHUB_TOKEN)."
+                    if not settings.has_github_worker_configured
+                    else "Startet den GitHub Actions Workflow asynchron."
+                ),
+                use_container_width=True,
+            ):
+                try:
+                    GitHubActionsDispatcher(settings).trigger_upload_run(
+                        profile=chosen_profile,
+                        dry_run=False,
+                    )
+                    st.success("GitHub Actions Workflow gestartet!")
+                except BotError as exc:
+                    st.error(f"Workflow-Start fehlgeschlagen: {exc}")
+
+    return chosen_profile, status_filter
 
 
 def _run_in_webapp(
@@ -136,9 +147,9 @@ def _render_video_card(
                 value=", ".join(video.hashtags_override),
             )
             col_save, col_skip, col_requeue = st.columns(3)
-            save_clicked = col_save.form_submit_button("💾 Overrides speichern")
-            skip_clicked = col_skip.form_submit_button("⏭️ Überspringen")
-            requeue_clicked = col_requeue.form_submit_button("🔁 Zurück in Queue")
+            save_clicked = col_save.form_submit_button("💾 Overrides speichern", use_container_width=True)
+            skip_clicked = col_skip.form_submit_button("⏭️ Überspringen", use_container_width=True)
+            requeue_clicked = col_requeue.form_submit_button("🔁 Zurück in Queue", use_container_width=True)
 
         if save_clicked:
             parsed_tags = [
@@ -165,19 +176,10 @@ def _render_video_card(
 def render_queue_view(settings: AppSettings, repository: SqlBotRepository) -> None:
     st.header("🎬 Video-Queue & Filter-Vorschau")
     profiles = repository.list_profiles()
-    _render_top_actions(settings, repository, profiles)
-    st.divider()
+    chosen_profile, status_filter = _render_controls_card(settings, repository, profiles)
 
-    col_f1, col_f2 = st.columns(2)
-    status_filter = col_f1.selectbox(
-        "Status-Filter",
-        options=["alle", *(s.value for s in VideoQueueStatus)],
-    )
-    preview_profile_name = col_f2.selectbox(
-        "Filter-Vorschau gegen Profil",
-        options=[p.name for p in profiles] if profiles else [""],
-    )
-    active_profile = repository.get_profile(preview_profile_name) if preview_profile_name else None
+    preview_name = chosen_profile or ("shorts" if any(p.name == "shorts" for p in profiles) else (profiles[0].name if profiles else ""))
+    active_profile = repository.get_profile(preview_name) if preview_name else None
 
     target_status = None if status_filter == "alle" else VideoQueueStatus(status_filter)
     videos = repository.list_videos(status=target_status, limit=200)

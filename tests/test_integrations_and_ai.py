@@ -50,6 +50,16 @@ def test_photos_picker_session_pagination_and_download(tmp_path: Path) -> None:
 
         def get(self, url: str, **kwargs: object) -> object:
             calls.append(f"GET {url}")
+            if url.endswith("/sessions/sess_1"):
+                # Realistische Google-Antwort: GET /v1/sessions/{id} liefert kein pickerUri
+                return SimpleNamespace(
+                    status_code=200,
+                    json=lambda: {
+                        "id": "sess_1",
+                        "mediaItemsSet": True,
+                        "pollingConfig": {"pollInterval": "3s"},
+                    },
+                )
             if url.endswith("/mediaItems"):
                 params = kwargs.get("params") or {}
                 if not params.get("pageToken"):
@@ -66,7 +76,11 @@ def test_photos_picker_session_pagination_and_download(tmp_path: Path) -> None:
                                         "baseUrl": "https://lh3.googleusercontent.com/v1",
                                         "mimeType": "video/mp4",
                                         "filename": "clip.mp4",
-                                        "mediaFileMetadata": {"videoMetadata": {"fps": 60}},
+                                        "mediaFileMetadata": {
+                                            "width": 1080,
+                                            "height": 1920,
+                                            "videoMetadata": {"fps": 60},
+                                        },
                                     },
                                 },
                             ],
@@ -86,11 +100,24 @@ def test_photos_picker_session_pagination_and_download(tmp_path: Path) -> None:
     sess = picker.create_session(max_item_count=10)
     assert sess.session_id == "sess_1"
     assert sess.poll_interval_seconds == 5.0
+    assert sess.autoclose_picker_uri == "https://photos.google.com/picker/sess_1/autoclose"
+
+    polled = picker.get_session("sess_1")
+    assert polled.session_id == "sess_1"
+    assert polled.media_items_set is True
+    assert polled.picker_uri == ""
+
+    selection = picker.list_selection("sess_1")
+    assert selection.total_picked_count == 2
+    assert selection.ignored_non_video_count == 1
+    assert len(selection.videos) == 1
+    assert selection.videos[0].media_id == "v1"
+    assert selection.videos[0].fps == 60.0
+    assert selection.videos[0].width == 1080
+    assert selection.videos[0].height == 1920
 
     items = picker.list_video_items("sess_1")
     assert len(items) == 1
-    assert items[0].media_id == "v1"
-    assert items[0].fps == 60.0
 
     bad_item = PickedVideoItem(
         media_id="bad",

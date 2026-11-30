@@ -78,6 +78,14 @@ class PickerSessionInfo:
     expire_time: str | None = None
     poll_interval_seconds: float = 3.0
 
+    @property
+    def autoclose_picker_uri(self) -> str:
+        """Hängt `/autoclose` an `picker_uri` an, damit Google das Tab nach 'Fertig' schließt."""
+        clean = self.picker_uri.strip().rstrip("/")
+        if not clean:
+            return ""
+        return clean if clean.endswith("/autoclose") else f"{clean}/autoclose"
+
 
 @dataclass(frozen=True)
 class PickedVideoItem:
@@ -89,7 +97,18 @@ class PickedVideoItem:
     base_url: str
     create_time: str | None = None
     fps: float | None = None
+    width: int | None = None
+    height: int | None = None
     processing_status: str = "READY"
+
+
+@dataclass(frozen=True)
+class PickerSelectionResult:
+    """Ergebnis einer Picker-Auswahl inkl. herausgefilterter Nicht-Video-Dateien."""
+
+    videos: tuple[PickedVideoItem, ...]
+    ignored_non_video_count: int = 0
+    total_picked_count: int = 0
 
 
 @dataclass(frozen=True)

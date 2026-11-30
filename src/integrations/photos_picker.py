@@ -17,7 +17,7 @@ from src.config.constants import (
     STREAM_READ_CHUNK_SIZE_BYTES,
 )
 from src.domain.exceptions import InputValidationError, PhotosPickerError
-from src.domain.models import PickedVideoItem, PickerSessionInfo
+from src.domain.models import PickedVideoItem, PickerSelectionResult, PickerSessionInfo
 from src.security.google_oauth import GoogleOAuthCredentialProvider
 from src.security.sanitization import (
     get_safe_filepath,
@@ -39,10 +39,25 @@ def _parse_poll_interval(session_data: dict[str, Any]) -> float:
         return 3.0
 
 
-def _parse_session(data: dict[str, Any]) -> PickerSessionInfo:
+def _opt_int(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _parse_session(
+    data: dict[str, Any],
+    *,
+    require_picker_uri: bool = True,
+) -> PickerSessionInfo:
     session_id = str(data.get("id") or "").strip()
     picker_uri = str(data.get("pickerUri") or "").strip()
-    if not session_id or not picker_uri:
+    # Hinweis: Google liefert `pickerUri` nur bei POST /v1/sessions, bei GET /v1/sessions/{id} absichtlich nicht.
+    if not session_id or (require_picker_uri and not picker_uri):
         raise PhotosPickerError("Ungültige Picker-Session-Antwort der Google API.")
     return PickerSessionInfo(
         session_id=session_id,
@@ -88,7 +103,7 @@ class GooglePhotosPickerClient:
             raise PhotosPickerError(
                 f"Photos Picker API Fehler HTTP {resp.status_code} beim Erstellen der Session."
             )
-        return _parse_session(resp.json())
+        return _parse_session(resp.json(), require_picker_uri=True)
 
     def get_session(self, session_id: str) -> PickerSessionInfo:
         """Fragt den aktuellen Auswahlstatus einer Picker-Session ab."""
@@ -106,16 +121,19 @@ class GooglePhotosPickerClient:
 
         if resp.status_code != 200:
             raise PhotosPickerError(f"Picker-Session-Abruf fehlgeschlagen (HTTP {resp.status_code}).")
-        return _parse_session(resp.json())
+        return _parse_session(resp.json(), require_picker_uri=False)
 
-    def list_video_items(self, session_id: str) -> list[PickedVideoItem]:
-        """Listet alle vom Nutzer ausgewählten Videos (`type == 'VIDEO'`) paginiert auf."""
+    def list_selection(self, session_id: str) -> PickerSelectionResult:
+        """Listet alle gewählten Medien auf, filtert Videos heraus und zählt ignorierte Fotos."""
         clean_id = session_id.strip()
         if not clean_id:
             raise InputValidationError("Leere Picker-Session-ID.")
 
         items: list[PickedVideoItem] = []
+        ignored_non_video = 0
+        total_picked = 0
         page_token: str | None = None
+
         while True:
             params: dict[str, Any] = {"sessionId": clean_id, "pageSize": 100}
             if page_token:
@@ -135,10 +153,15 @@ class GooglePhotosPickerClient:
 
             data = resp.json()
             for raw in data.get("mediaItems") or []:
-                if not isinstance(raw, dict) or str(raw.get("type") or "").upper() != "VIDEO":
+                if not isinstance(raw, dict):
+                    continue
+                total_picked += 1
+                if str(raw.get("type") or "").upper() != "VIDEO":
+                    ignored_non_video += 1
                     continue
                 media_file = raw.get("mediaFile")
                 if not isinstance(media_file, dict):
+                    ignored_non_video += 1
                     continue
                 base_url = str(media_file.get("baseUrl") or "").strip()
                 if not base_url:
@@ -151,6 +174,8 @@ class GooglePhotosPickerClient:
                     if isinstance(video_meta, dict)
                     else "READY"
                 )
+                width = _opt_int(meta.get("width")) if isinstance(meta, dict) else None
+                height = _opt_int(meta.get("height")) if isinstance(meta, dict) else None
                 items.append(
                     PickedVideoItem(
                         media_id=str(raw.get("id") or ""),
@@ -161,6 +186,8 @@ class GooglePhotosPickerClient:
                         base_url=base_url,
                         create_time=str(raw.get("createTime")) if raw.get("createTime") else None,
                         fps=float(fps_raw) if fps_raw is not None else None,
+                        width=width,
+                        height=height,
                         processing_status=proc_status,
                     )
                 )
@@ -169,7 +196,15 @@ class GooglePhotosPickerClient:
             if not page_token:
                 break
 
-        return items
+        return PickerSelectionResult(
+            videos=tuple(items),
+            ignored_non_video_count=ignored_non_video,
+            total_picked_count=total_picked,
+        )
+
+    def list_video_items(self, session_id: str) -> list[PickedVideoItem]:
+        """Listet alle vom Nutzer ausgewählten Videos (`type == 'VIDEO'`) paginiert auf."""
+        return list(self.list_selection(session_id).videos)
 
     def delete_session(self, session_id: str) -> None:
         """Bereinigt eine abgeschlossene Picker-Session auf Google-Seite."""
@@ -217,7 +252,7 @@ class GooglePhotosPickerClient:
                         total_bytes += len(chunk)
                         if total_bytes > max_bytes:
                             raise PhotosPickerError(
-                                f"Video '{item.filename}' überschreitet das Größenlimit von {max_bytes} Bytes."
+                                f"Video '{item.filename}' überschreitet das Limit von {max_bytes} Bytes."
                             )
                         handle.write(chunk)
         except PhotosPickerError:
