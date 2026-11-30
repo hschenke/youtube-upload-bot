@@ -99,7 +99,7 @@ def run_streamlit_app() -> None:
                 "🎬 Video-Queue",
                 "🎛️ Profile & Prompts",
                 "📺 Upload-Historie",
-                "⚙️ System & Setup",
+                "⚙️ Settings",
             ]
             default_idx = 3 if default_view == "history" else 0
             selected_page = st.radio("Navigation", options=pages, index=default_idx)
@@ -110,7 +110,6 @@ def run_streamlit_app() -> None:
                 channel_label = active_account.youtube_channel_title or "Kein Kanal gefunden"
                 st.caption(f"✅ Aktiv: **{active_account.email}**\n\n📺 {channel_label}")
 
-            st.caption(f"Datenbank: **{repository.backend_name}**")
             col_ref, col_out = st.columns(2)
             if col_ref.button("🔄 Aktualisieren", use_container_width=True):
                 st.rerun()

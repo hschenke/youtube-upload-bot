@@ -42,10 +42,6 @@ def enforce_google_authentication(
     _, center_col, _ = st.columns([1, 2.2, 1])
     with center_col, st.container(border=True):
         st.subheader("🎬 YouTube-Upload-Bot")
-        st.write(
-            "Melde dich mit deinem autorisierten Google-Konto an, um Videos aus Google Fotos "
-            "zu importieren, die Upload-Queue zu verwalten oder Shorts direkt hochzuladen."
-        )
 
         if not settings.has_google_client_configured or not settings.has_oauth_encryption_configured:
             st.error(
@@ -77,10 +73,6 @@ def enforce_google_authentication(
             cached_url,
             type="primary",
             use_container_width=True,
-        )
-        st.caption(
-            "Öffnet den Google-Login aus Sicherheitsgründen von Streamlit Cloud in einem neuen Tab – "
-            "nach der Anmeldung landest du dort direkt eingeloggt in der App."
         )
 
     st.stop()

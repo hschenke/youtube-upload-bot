@@ -160,8 +160,8 @@ def _render_picker_section(settings: AppSettings, repository: SqlBotRepository) 
         creds = GoogleOAuthCredentialProvider(settings, repository=repository)
         if not creds.has_connected_account():
             st.warning(
-                "Es ist noch kein Google-Konto verbunden. Bitte unter **⚙️ System & Setup** "
-                "über den Google-Login anmelden."
+                "Es ist noch kein Google-Konto verbunden. Bitte unter **⚙️ Settings** "
+                "ein Google-Konto verbinden."
             )
             return
 

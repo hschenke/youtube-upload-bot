@@ -48,12 +48,12 @@ GitHub Actions Cron (~18:00 DE-Zeit, nutzt dieselben Turso-Daten & Secrets)
 Ausschließlich diese **7 Secrets** werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`.
 
-Alle anderen Einstellungen (`GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`, optionale `allowed_google_emails`) stellst du bequem in der Web-App unter **⚙️ System & Setup** ein – sie landen zentral in der Datenbank.
+Alle anderen Einstellungen (`GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`, optionale `allowed_google_emails`) stellst du bequem in der Web-App unter **⚙️ Settings** ein – sie landen zentral in der Datenbank.
 
 ### 4. Per Google einloggen & direkt in der Web-App testen
 1. Streamlit Cloud App (`streamlit_app.py`) auf dem öffentlichen Repo `hschenke/youtube-upload-bot` deployen.
 2. Die Web-App öffnen und direkt auf **🔐 Mit Google anmelden** klicken (es ist kein separates App-Passwort nötig; der Zugang ist auf deine freigegebenen Google-Konten beschränkt).
-3. Unter **⚙️ System & Setup** ggf. `EMAIL_TO` speichern und auf Wunsch weitere Google-Konten verbinden.
+3. Unter **⚙️ Settings** ggf. `EMAIL_TO` speichern und auf Wunsch weitere Google-Konten verbinden.
 4. Unter **📸 Google Fotos Import** Videos auswählen und unter **🎬 Video-Queue** direkt auf **🧪 Testlauf (Dry-Run) direkt hier** klicken!
 
 ---
