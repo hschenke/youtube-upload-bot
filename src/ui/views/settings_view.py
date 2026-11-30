@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import html
-
 import streamlit as st
 
 from src.config.settings import AppSettings
@@ -61,11 +59,11 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
                 auth_url = GoogleWebOAuthFlow(settings).build_stateless_authorization_url(
                     redirect_uri=redirect_uri,
                 )
-                escaped_url = html.escape(auth_url, quote=True)
-                st.markdown(
-                    f'<a href="{escaped_url}" target="_top" class="ytbot-link-primary">'
-                    "🔗 Weiteres Google-Konto verbinden</a>",
-                    unsafe_allow_html=True,
+                st.link_button(
+                    "🔗 Weiteres Google-Konto verbinden",
+                    auth_url,
+                    type="primary",
+                    use_container_width=True,
                 )
             except BotError as exc:
                 st.error(str(exc))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import tempfile
 from pathlib import Path
 
@@ -212,11 +211,11 @@ def _render_picker_section(settings: AppSettings, repository: SqlBotRepository) 
                 if safe_autoclose == "#":
                     st.error("Ungültige Google Picker URL erhalten.")
                 else:
-                    escaped_url = html.escape(safe_autoclose, quote=True)
-                    st.markdown(
-                        f'<a href="{escaped_url}" target="google_photos_picker" '
-                        'class="ytbot-link-primary">🔗 Google Fotos öffnen & Videos wählen</a>',
-                        unsafe_allow_html=True,
+                    st.link_button(
+                        "🔗 Google Fotos öffnen & Videos wählen",
+                        safe_autoclose,
+                        type="primary",
+                        use_container_width=True,
                     )
             with col_abort:
                 if st.button("✖️ Abbrechen", use_container_width=True):

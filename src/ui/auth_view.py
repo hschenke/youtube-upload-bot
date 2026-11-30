@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import time
 
 import streamlit as st
@@ -73,15 +72,15 @@ def enforce_google_authentication(
                 st.error(f"Google-Login konnte nicht vorbereitet werden: {exc}")
                 st.stop()
 
-        escaped_url = html.escape(cached_url, quote=True)
-        st.markdown(
-            f'<a href="{escaped_url}" target="_top" class="ytbot-link-primary">'
-            "🔐 Mit Google anmelden</a>",
-            unsafe_allow_html=True,
+        st.link_button(
+            "🔐 Mit Google anmelden",
+            cached_url,
+            type="primary",
+            use_container_width=True,
         )
         st.caption(
-            "Der Zugang wird über die in Google Cloud freigegebenen Konten "
-            "sowie optional über die erlaubten Login-E-Mails geschützt."
+            "Öffnet den Google-Login aus Sicherheitsgründen von Streamlit Cloud in einem neuen Tab – "
+            "nach der Anmeldung landest du dort direkt eingeloggt in der App."
         )
 
     st.stop()
