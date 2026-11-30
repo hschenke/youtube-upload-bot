@@ -1,11 +1,13 @@
-"""Zentrale Google OAuth2 Verwaltung: Web-PKCE-Flow, Multi-Account-DB und Refresh-Provider."""
+"""Zentrale Google OAuth2 Verwaltung: Stateless PKCE-Flow, Multi-Account-DB und Refresh-Provider."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import secrets
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlparse
 
@@ -33,6 +35,7 @@ if TYPE_CHECKING:
     from src.storage.repository import SqlBotRepository
 
 logger = logging.getLogger(__name__)
+_OAUTH_STATE_PURPOSE = b"google_oauth_state_v1"
 
 
 def validate_oauth_redirect_uri(raw_uri: str) -> str:
@@ -54,7 +57,7 @@ def _compute_pkce_challenge(code_verifier: str) -> str:
 
 
 class GoogleWebOAuthFlow:
-    """Führt den browserbasierten Authorization-Code-PKCE-Flow für beliebige Google-Konten aus."""
+    """Führt den browserbasierten Authorization-Code-PKCE-Flow für autorisierte Google-Konten aus."""
 
     def __init__(
         self,
@@ -64,14 +67,13 @@ class GoogleWebOAuthFlow:
         self._settings = settings
         self._http = session or requests.Session()
 
-    def build_authorization_url(
+    def build_stateless_authorization_url(
         self,
         *,
         redirect_uri: str,
-        repository: SqlBotRepository,
-        initiated_by_admin: bool = True,
-    ) -> tuple[str, str]:
-        """Erstellt eine Google-Login-URL inkl. gespeichertem PKCE-Verifier & CSRF-State."""
+        next_view: str = "",
+    ) -> str:
+        """Erstellt eine Google-Login-URL mit AES-256-GCM-verschlüsseltem PKCE-State (ohne DB-Write)."""
         if not self._settings.has_google_client_configured:
             raise GoogleAuthError(
                 "GOOGLE_CLIENT_ID oder GOOGLE_CLIENT_SECRET ist nicht konfiguriert."
@@ -82,16 +84,25 @@ class GoogleWebOAuthFlow:
             )
 
         clean_redirect = validate_oauth_redirect_uri(redirect_uri)
-        state = secrets.token_urlsafe(32)
+        nonce = secrets.token_urlsafe(16)
         code_verifier = secrets.token_urlsafe(64)
         code_challenge = _compute_pkce_challenge(code_verifier)
+        expires_at_ts = int((datetime.now(UTC) + timedelta(seconds=OAUTH_STATE_TTL_SECONDS)).timestamp())
 
-        repository.create_oauth_state(
-            state=state,
-            code_verifier=code_verifier,
-            redirect_uri=clean_redirect,
-            ttl_seconds=OAUTH_STATE_TTL_SECONDS,
-            initiated_by_admin=initiated_by_admin,
+        state_payload = json.dumps(
+            {
+                "v": code_verifier,
+                "r": clean_redirect,
+                "n": nonce,
+                "exp": expires_at_ts,
+                "next": next_view.strip(),
+            },
+            separators=(",", ":"),
+        )
+        encrypted_state = encrypt_secret(
+            state_payload,
+            self._settings.oauth_encryption_key,
+            purpose=_OAUTH_STATE_PURPOSE,
         )
 
         query = urlencode(
@@ -103,12 +114,60 @@ class GoogleWebOAuthFlow:
                 "access_type": "offline",
                 "prompt": "consent select_account",
                 "include_granted_scopes": "true",
-                "state": state,
+                "state": encrypted_state,
                 "code_challenge": code_challenge,
                 "code_challenge_method": "S256",
             }
         )
-        return f"{GOOGLE_OAUTH_AUTH_URI}?{query}", state
+        return f"{GOOGLE_OAUTH_AUTH_URI}?{query}"
+
+    def build_authorization_url(
+        self,
+        *,
+        redirect_uri: str,
+        repository: SqlBotRepository,  # noqa: ARG002
+        next_view: str = "",
+    ) -> tuple[str, str]:
+        """Abwärtskompatible Wrapper-Methode; nutzt den zustandslosen PKCE-State."""
+        url = self.build_stateless_authorization_url(redirect_uri=redirect_uri, next_view=next_view)
+        return url, ""
+
+    def _decode_and_consume_state(
+        self,
+        state: str,
+        repository: SqlBotRepository,
+    ) -> tuple[str, str, str]:
+        """Liefert `(code_verifier, redirect_uri, next_view)` nach einmaliger State-Prüfung."""
+        clean_state = (state or "").strip()
+        if clean_state.startswith("v1:"):
+            raw_json = decrypt_secret(
+                clean_state,
+                self._settings.oauth_encryption_key,
+                purpose=_OAUTH_STATE_PURPOSE,
+            )
+            try:
+                data = json.loads(raw_json)
+            except ValueError as exc:
+                raise GoogleAuthError("Ungültige OAuth-State-Nutzdaten.") from exc
+
+            code_verifier = str(data.get("v") or "").strip()
+            redirect_uri = str(data.get("r") or "").strip()
+            nonce = str(data.get("n") or "").strip()
+            exp_ts = int(data.get("exp") or 0)
+            next_view = str(data.get("next") or "").strip()
+            now_ts = int(datetime.now(UTC).timestamp())
+            if not code_verifier or not redirect_uri or not nonce or exp_ts <= now_ts:
+                raise GoogleAuthError("OAuth-Login ist abgelaufen. Bitte erneut anmelden.")
+
+            expires_iso = datetime.fromtimestamp(exp_ts, tz=UTC).replace(microsecond=0).isoformat()
+            if not repository.register_consumed_oauth_nonce(nonce, expires_iso):
+                raise GoogleAuthError("OAuth-Login-Link wurde bereits verwendet (Replay blockiert).")
+            return code_verifier, redirect_uri, next_view
+
+        state_record = repository.consume_oauth_state(clean_state)
+        if state_record is None:
+            raise GoogleAuthError("Ungültiger oder abgelaufener OAuth-State. Bitte Login neu starten.")
+        return state_record.code_verifier, state_record.redirect_uri, ""
 
     def handle_callback(
         self,
@@ -116,20 +175,18 @@ class GoogleWebOAuthFlow:
         code: str,
         state: str,
         repository: SqlBotRepository,
-    ) -> tuple[GoogleAccountRecord, bool]:
-        """Verifiziert State, tauscht Code gegen Tokens und speichert das Konto verschlüsselt."""
+    ) -> tuple[GoogleAccountRecord, str]:
+        """Verifiziert State & Allowlist, tauscht Code gegen Tokens und speichert das Konto."""
         clean_code = (code or "").strip()
         if not clean_code:
             raise GoogleAuthError("Kein Autorisierungscode von Google erhalten.")
 
-        state_record = repository.consume_oauth_state(state)
-        if state_record is None:
-            raise GoogleAuthError("Ungültiger oder abgelaufener OAuth-State. Bitte Login neu starten.")
+        code_verifier, redirect_uri, next_view = self._decode_and_consume_state(state, repository)
 
         token_payload = self._exchange_code(
             code=clean_code,
-            code_verifier=state_record.code_verifier,
-            redirect_uri=state_record.redirect_uri,
+            code_verifier=code_verifier,
+            redirect_uri=redirect_uri,
         )
         access_token = str(token_payload.get("access_token") or "").strip()
         if not access_token:
@@ -141,6 +198,11 @@ class GoogleWebOAuthFlow:
         display_name = str(userinfo.get("name") or email).strip()
         if not account_id or not email:
             raise GoogleAuthError("Google-Kontoinformationen (ID/E-Mail) konnten nicht geladen werden.")
+
+        if self._settings.allowed_google_emails and email.lower() not in self._settings.allowed_google_emails:
+            raise GoogleAuthError(
+                f"Dieses Google-Konto ({email}) ist für diese App nicht freigeschaltet."
+            )
 
         raw_refresh = str(token_payload.get("refresh_token") or "").strip()
         if raw_refresh:
@@ -170,7 +232,7 @@ class GoogleWebOAuthFlow:
         )
         repository.upsert_google_account(record, set_active=True)
         saved = repository.get_google_account(account_id) or record
-        return saved, state_record.initiated_by_admin
+        return saved, next_view
 
     def disconnect_account(
         self,
@@ -295,8 +357,7 @@ class GoogleOAuthCredentialProvider:
         if self._settings.google_refresh_token:
             return self._settings.google_refresh_token
         raise GoogleAuthError(
-            "Kein Google-Konto verbunden. Bitte in der Web-App unter 'System & Setup' "
-            "über den Google-Login anmelden."
+            "Kein Google-Konto verbunden. Bitte in der Web-App über Google anmelden."
         )
 
     def get_credentials(self, force_refresh: bool = False) -> Credentials:
@@ -322,7 +383,7 @@ class GoogleOAuthCredentialProvider:
                 logger.error("Google OAuth Token-Refresh fehlgeschlagen.")
                 raise GoogleAuthError(
                     "Google OAuth Refresh Token ungültig oder widerrufen. "
-                    "Bitte das Google-Konto im Dashboard unter 'System & Setup' neu verbinden."
+                    "Bitte das Google-Konto im Dashboard erneut verbinden."
                 ) from exc
             except Exception as exc:
                 logger.error("Unerwarteter Fehler beim Google OAuth Refresh: %s", type(exc).__name__)

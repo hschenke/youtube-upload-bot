@@ -6,21 +6,16 @@ import html
 from urllib.parse import urlencode
 
 from src.domain.models import UploadResult, UploadRunRecord
-from src.security.auth import generate_readonly_token
 from src.security.sanitization import sanitize_display_url
 
 
-def build_dashboard_history_url(base_url: str, app_password: str) -> str:
-    """Erzeugt optional einen signierten Direktlink zur Upload-Historie."""
+def build_dashboard_history_url(base_url: str) -> str:
+    """Erzeugt einen sicheren Direktlink zur Upload-Historie (Login via Google OAuth)."""
     safe_base = sanitize_display_url(base_url)
     if safe_base == "#":
         return ""
-    params: dict[str, str] = {"view": "history"}
-    ro_token = generate_readonly_token(app_password, scope="history")
-    if ro_token:
-        params["token"] = ro_token
     sep = "&" if "?" in safe_base else "?"
-    return f"{safe_base}{sep}{urlencode(params)}"
+    return f"{safe_base}{sep}{urlencode({'view': 'history'})}"
 
 
 def render_upload_success_email(

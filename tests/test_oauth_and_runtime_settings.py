@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
@@ -89,29 +90,31 @@ def test_google_web_oauth_flow_pkce_state_multi_account_and_disconnect(
     flow = GoogleWebOAuthFlow(settings, session=fake_http)
 
     try:
-        auth_url_1, state_1 = flow.build_authorization_url(
+        auth_url_1, _ = flow.build_authorization_url(
             redirect_uri="https://my-bot.streamlit.app",
             repository=repo,
-            initiated_by_admin=True,
+            next_view="history",
         )
         assert "code_challenge=" in auth_url_1
         assert "code_challenge_method=S256" in auth_url_1
+        state_1 = parse_qs(urlparse(auth_url_1).query)["state"][0]
+        assert state_1.startswith("v1:")
 
-        acc1, was_admin = flow.handle_callback(code="code-1", state=state_1, repository=repo)
-        assert was_admin is True
+        acc1, next_view = flow.handle_callback(code="code-1", state=state_1, repository=repo)
+        assert next_view == "history"
         assert acc1.email == "user1@example.com"
         assert acc1.youtube_channel_title == "Kanal 1"
         assert acc1.is_active is True
 
-        # Replay desselben States muss fehlschlagen
+        # Replay derselben stateless Nonce muss fehlschlagen
         with pytest.raises(GoogleAuthError):
             flow.handle_callback(code="code-1", state=state_1, repository=repo)
 
         # Zweites Konto verbinden -> wird aktiv
-        _, state_2 = flow.build_authorization_url(
+        auth_url_2 = flow.build_stateless_authorization_url(
             redirect_uri="http://localhost:8501",
-            repository=repo,
         )
+        state_2 = parse_qs(urlparse(auth_url_2).query)["state"][0]
         acc2, _ = flow.handle_callback(code="code-2", state=state_2, repository=repo)
         assert acc2.email == "user2@example.com"
         assert len(repo.list_google_accounts()) == 2
@@ -154,6 +157,7 @@ def test_runtime_settings_stored_and_loaded_from_db(
                 "email_from": "Bot <bot@example.com>",
                 "notify_on_upload": "false",
                 "streamlit_app_url": "https://ytbot.streamlit.app",
+                "allowed_google_emails": "One@Example.com, two@example.com",
             }
         )
         loaded = repo.load_runtime_settings(base)
@@ -164,5 +168,44 @@ def test_runtime_settings_stored_and_loaded_from_db(
         assert loaded.email_from == "Bot <bot@example.com>"
         assert loaded.notify_on_upload is False
         assert loaded.streamlit_app_url == "https://ytbot.streamlit.app"
+        assert loaded.allowed_google_emails == ("one@example.com", "two@example.com")
+    finally:
+        repo.close()
+
+
+def test_google_oauth_allowlist_blocks_unauthorized_email(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "allowlist.db"))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    repo.save_runtime_settings({"allowed_google_emails": "only-me@example.com"})
+    settings = repo.load_runtime_settings(base)
+
+    class FakeSession(requests.Session):
+        def post(self, url: str, **kwargs: object) -> object:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"access_token": "tok", "refresh_token": "1//ref"},
+            )
+
+        def get(self, url: str, **kwargs: object) -> object:
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"id": "intruder", "email": "other@example.com", "name": "Other"},
+            )
+
+    try:
+        flow = GoogleWebOAuthFlow(settings, session=FakeSession())
+        auth_url = flow.build_stateless_authorization_url(redirect_uri="https://ytbot.streamlit.app")
+        state = parse_qs(urlparse(auth_url).query)["state"][0]
+        with pytest.raises(GoogleAuthError, match="nicht freigeschaltet"):
+            flow.handle_callback(code="c", state=state, repository=repo)
+        assert repo.list_google_accounts() == []
     finally:
         repo.close()

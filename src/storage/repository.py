@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from src.config.constants import DEFAULT_QUERY_LIMIT, OAUTH_STATE_TTL_SECONDS
 from src.config.settings import AppSettings
 from src.domain.enums import VideoQueueStatus
+from src.domain.exceptions import StorageError
 from src.domain.models import (
     DriveVideoFile,
     GoogleAccountRecord,
@@ -575,8 +576,20 @@ class SqlBotRepository:
         if provider not in {"resend", "smtp"}:
             provider = base.email_provider
 
+        raw_allowed = _pick_str("allowed_google_emails", "")
+        allowed_emails = (
+            tuple(
+                email.strip().lower()
+                for email in raw_allowed.split(",")
+                if email.strip()
+            )
+            if "allowed_google_emails" in stored
+            else base.allowed_google_emails
+        )
+
         return replace(
             base,
+            allowed_google_emails=allowed_emails,
             gemini_model=model,
             drive_staging_folder_name=_pick_str(
                 "drive_staging_folder_name", base.drive_staging_folder_name
@@ -675,6 +688,31 @@ class SqlBotRepository:
         if record.expires_at <= utc_now_iso():
             return None
         return record
+
+    def register_consumed_oauth_nonce(self, nonce: str, expires_at_iso: str) -> bool:
+        """Speichert eine einmalige OAuth-Nonce atomar (liefert False bei Replay-Versuch)."""
+        clean_nonce = nonce.strip()
+        if not clean_nonce:
+            return False
+        now_iso = utc_now_iso()
+        state_key = f"nonce:{clean_nonce}"
+        try:
+            self._executor.execute_batch(
+                [
+                    ("DELETE FROM oauth_states WHERE expires_at <= ?", (now_iso,)),
+                    (
+                        """
+                        INSERT INTO oauth_states (
+                            state, code_verifier, redirect_uri, initiated_by_admin, created_at, expires_at
+                        ) VALUES (?, '', '', 1, ?, ?)
+                        """,
+                        (state_key, now_iso, expires_at_iso),
+                    ),
+                ]
+            )
+            return True
+        except StorageError:
+            return False
 
     def upsert_google_account(
         self,

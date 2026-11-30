@@ -45,16 +45,16 @@ GitHub Actions Cron (~18:00 DE-Zeit, nutzt dieselben Turso-Daten & Secrets)
    - `GOOGLE_CLIENT_ID` und `GOOGLE_CLIENT_SECRET` als Secret hinterlegen.
 
 ### 3. Nur echte Secrets hinterlegen
-Ausschließlich diese Secrets werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`, `APP_PASSWORD`.
+Ausschließlich diese **7 Secrets** werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`.
 
-Alle anderen Einstellungen (`GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`) stellst du bequem in der Web-App unter **⚙️ System & Setup** ein – sie landen zentral in der Datenbank.
+Alle anderen Einstellungen (`GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`, optionale `allowed_google_emails`) stellst du bequem in der Web-App unter **⚙️ System & Setup** ein – sie landen zentral in der Datenbank.
 
-### 4. Anmelden & direkt in der Web-App testen
+### 4. Per Google einloggen & direkt in der Web-App testen
 1. Streamlit Cloud App (`streamlit_app.py`) auf dem öffentlichen Repo `hschenke/youtube-upload-bot` deployen.
-2. In der Web-App unter **⚙️ System & Setup** die `STREAMLIT_APP_URL` speichern, auf **🔗 Neues Google-Konto verbinden** klicken und im Browser mit dem gewünschten Google-Account einloggen.
-3. Unter **📸 Google Fotos Import** ein Hochkant-Video auswählen.
-4. Unter **🎬 Video-Queue** direkt auf **🧪 Testlauf (Dry-Run) direkt hier starten** klicken und Ergebnis prüfen – anschließend live hochladen oder den täglichen GitHub-Cron laufen lassen.
+2. Die Web-App öffnen und direkt auf **🔐 Mit Google anmelden** klicken (es ist kein separates App-Passwort nötig; der Zugang ist auf deine freigegebenen Google-Konten beschränkt).
+3. Unter **⚙️ System & Setup** ggf. `EMAIL_TO` speichern und auf Wunsch weitere Google-Konten verbinden.
+4. Unter **📸 Google Fotos Import** Videos auswählen und unter **🎬 Video-Queue** direkt auf **🧪 Testlauf (Dry-Run) direkt hier** klicken!
 
 ---
 

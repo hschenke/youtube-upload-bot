@@ -76,7 +76,6 @@ jobs:
           TURSO_URL: ${{ secrets.TURSO_URL }}
           TURSO_KEY: ${{ secrets.TURSO_KEY }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
-          APP_PASSWORD: ${{ secrets.APP_PASSWORD }}
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           ARGS="--trigger-source github_actions"

@@ -43,9 +43,3 @@ class TriggerSource(StrEnum):
     GITHUB_ACTIONS = "github_actions"
     CLI = "cli"
     STREAMLIT = "streamlit"
-
-
-class AuthRole(StrEnum):
-    ADMIN = "admin"
-    READONLY = "readonly"
-    GUEST = "guest"

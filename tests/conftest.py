@@ -17,6 +17,5 @@ def _isolate_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "OAUTH_ENCRYPTION_KEY",
         "GEMINI_API_KEY",
         "RESEND_API_KEY",
-        "APP_PASSWORD",
     ):
         monkeypatch.delenv(var, raising=False)

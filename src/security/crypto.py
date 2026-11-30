@@ -1,4 +1,4 @@
-"""AES-256-GCM Verschlüsselung für gespeicherte Google OAuth Refresh Tokens."""
+"""AES-256-GCM Verschlüsselung für gespeicherte Google OAuth Refresh Tokens & States."""
 
 from __future__ import annotations
 
@@ -49,7 +49,12 @@ def _derive_aes_key(key_material: str) -> bytes:
     return hkdf.derive(clean.encode("utf-8"))
 
 
-def encrypt_secret(plaintext: str, key_material: str) -> str:
+def encrypt_secret(
+    plaintext: str,
+    key_material: str,
+    *,
+    purpose: bytes = _ASSOCIATED_DATA,
+) -> str:
     """Verschlüsselt ein Secret mit AES-256-GCM in das Format `v1:<nonce>:<ciphertext>`."""
     clean_text = (plaintext or "").strip()
     if not clean_text:
@@ -57,13 +62,18 @@ def encrypt_secret(plaintext: str, key_material: str) -> str:
 
     aes_key = _derive_aes_key(key_material)
     nonce = secrets.token_bytes(_NONCE_BYTES)
-    ciphertext = AESGCM(aes_key).encrypt(nonce, clean_text.encode("utf-8"), _ASSOCIATED_DATA)
+    ciphertext = AESGCM(aes_key).encrypt(nonce, clean_text.encode("utf-8"), purpose)
     nonce_b64 = base64.urlsafe_b64encode(nonce).decode("ascii")
     cipher_b64 = base64.urlsafe_b64encode(ciphertext).decode("ascii")
     return f"{_BLOB_VERSION}:{nonce_b64}:{cipher_b64}"
 
 
-def decrypt_secret(token_blob: str, key_material: str) -> str:
+def decrypt_secret(
+    token_blob: str,
+    key_material: str,
+    *,
+    purpose: bytes = _ASSOCIATED_DATA,
+) -> str:
     """Entschlüsselt ein mit `encrypt_secret` erzeugtes AES-256-GCM-Token."""
     parts = (token_blob or "").strip().split(":", 2)
     if len(parts) != 3 or parts[0] != _BLOB_VERSION:
@@ -73,7 +83,7 @@ def decrypt_secret(token_blob: str, key_material: str) -> str:
     try:
         nonce = base64.urlsafe_b64decode(parts[1].encode("ascii"))
         ciphertext = base64.urlsafe_b64decode(parts[2].encode("ascii"))
-        plaintext = AESGCM(aes_key).decrypt(nonce, ciphertext, _ASSOCIATED_DATA)
+        plaintext = AESGCM(aes_key).decrypt(nonce, ciphertext, purpose)
         return plaintext.decode("utf-8")
     except (binascii.Error, InvalidTag, UnicodeDecodeError, ValueError) as exc:
         raise GoogleAuthError(

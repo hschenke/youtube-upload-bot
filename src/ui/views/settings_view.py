@@ -1,4 +1,4 @@
-"""View 5: Google Web-OAuth-Login (Same-Tab), Datenbank-Einstellungen & Secrets-Check."""
+"""View 5: Google Web-OAuth-Login (1-Klick Same-Tab), Datenbank-Einstellungen & Secrets-Check."""
 
 from __future__ import annotations
 
@@ -15,15 +15,14 @@ from src.security.google_oauth import GoogleOAuthCredentialProvider, GoogleWebOA
 from src.storage.repository import SqlBotRepository
 
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
-_OAUTH_LINK_KEY = "ytbot_pending_google_auth_url"
 
 
 def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRepository) -> None:
     with st.container(border=True):
         st.subheader("1. Google-Konten (Web-OAuth-Login)")
         st.caption(
-            "Melde beliebige Google-Konten direkt im selben Browser-Tab an. Das aktive Konto wird "
-            "für Google Fotos Picker, Google Drive Staging und YouTube verwendet."
+            "Melde beliebige Google-Konten direkt per 1-Klick im selben Browser-Tab an. Das aktive "
+            "Konto wird für Google Fotos Picker, Google Drive Staging und YouTube verwendet."
         )
 
         accounts = repository.list_google_accounts()
@@ -55,38 +54,21 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
                     st.rerun()
 
         st.divider()
-        redirect_default = settings.streamlit_app_url.strip() or _DEFAULT_LOCAL_REDIRECT
-        col_redir, col_btn = st.columns([2.5, 1.5], vertical_alignment="bottom")
-        redirect_uri = col_redir.text_input(
-            "OAuth Redirect-URI (muss in Google Cloud Console eingetragen sein)",
-            value=redirect_default,
-        )
-        with col_btn:
-            if st.button(
-                "🔗 Neues Google-Konto verbinden",
-                type="primary",
-                use_container_width=True,
-            ):
-                try:
-                    auth_url, _ = GoogleWebOAuthFlow(settings).build_authorization_url(
-                        redirect_uri=redirect_uri,
-                        repository=repository,
-                        initiated_by_admin=True,
-                    )
-                    st.session_state[_OAUTH_LINK_KEY] = auth_url
-                except BotError as exc:
-                    st.error(str(exc))
-
-        pending_url = str(st.session_state.get(_OAUTH_LINK_KEY) or "")
-        col_login, col_test = st.columns([2.0, 2.0], vertical_alignment="center")
+        redirect_uri = settings.streamlit_app_url.strip() or _DEFAULT_LOCAL_REDIRECT
+        col_login, col_test = st.columns(2, vertical_alignment="center")
         with col_login:
-            if pending_url.startswith("https://accounts.google.com/"):
-                escaped_url = html.escape(pending_url, quote=True)
+            try:
+                auth_url = GoogleWebOAuthFlow(settings).build_stateless_authorization_url(
+                    redirect_uri=redirect_uri,
+                )
+                escaped_url = html.escape(auth_url, quote=True)
                 st.markdown(
                     f'<a href="{escaped_url}" target="_top" class="ytbot-link-primary">'
-                    "👉 Jetzt bei Google anmelden</a>",
+                    "🔗 Weiteres Google-Konto verbinden</a>",
                     unsafe_allow_html=True,
                 )
+            except BotError as exc:
+                st.error(str(exc))
         with col_test:
             if st.button("🔌 Aktives Google-Konto (Drive & YouTube) testen", use_container_width=True):
                 _run_google_live_test(settings, repository)
@@ -154,11 +136,16 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
             streamlit_url = c7.text_input(
                 "Streamlit App-URL (Redirect & Mail-Link)", value=settings.streamlit_app_url
             )
-            github_repo = c8.text_input("GitHub Repo (optional)", value=settings.github_repo)
+            allowed_emails = c8.text_input(
+                "Erlaubte Login-E-Mails (optional, kommagetrennt)",
+                value=", ".join(settings.allowed_google_emails),
+            )
 
             c9, c10 = st.columns(2)
-            github_branch = c9.text_input("GitHub Branch", value=settings.github_branch)
-            github_workflow = c10.text_input(
+            github_repo = c9.text_input("GitHub Repo (optional)", value=settings.github_repo)
+            github_branch = c10.text_input("GitHub Branch", value=settings.github_branch)
+
+            github_workflow = st.text_input(
                 "GitHub Workflow-Datei", value=settings.github_workflow_file
             )
 
@@ -168,6 +155,9 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
             notify_empty = cb3.checkbox("Mail bei leerer Queue", value=settings.notify_on_empty_queue)
 
             if st.form_submit_button("💾 Einstellungen in Datenbank speichern", type="primary"):
+                cleaned_emails = ", ".join(
+                    e.strip().lower() for e in allowed_emails.split(",") if e.strip()
+                )
                 repository.save_runtime_settings(
                     {
                         "gemini_model": gemini_model,
@@ -180,6 +170,7 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
                         "notify_on_error": "true" if notify_error else "false",
                         "notify_on_empty_queue": "true" if notify_empty else "false",
                         "streamlit_app_url": streamlit_url.strip().rstrip("/"),
+                        "allowed_google_emails": cleaned_emails,
                         "github_repo": github_repo.strip(),
                         "github_branch": github_branch.strip() or "main",
                         "github_workflow_file": github_workflow.strip() or "upload_videos.yaml",
@@ -199,7 +190,6 @@ def _render_secrets_and_mail_section(settings: AppSettings, repository: SqlBotRe
             ("GEMINI_API_KEY", settings.has_gemini_configured),
             ("TURSO_URL / TURSO_KEY", settings.has_turso_configured),
             ("RESEND_API_KEY", bool(settings.resend_api_key)),
-            ("APP_PASSWORD", bool(settings.app_password)),
         ]
         cols = st.columns(3)
         for idx, (label, ok) in enumerate(checks):

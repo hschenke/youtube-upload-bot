@@ -24,7 +24,8 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert "Erfolg" in formatters.format_run_status_badge(RunStatus.SUCCESS)
 
     assert callable(ui_app.run_streamlit_app)
-    assert callable(auth_view.enforce_authentication)
+    assert callable(auth_view.enforce_google_authentication)
+    assert callable(auth_view.clear_google_login_session)
     assert callable(styles.inject_global_styles)
     assert callable(picker_import_view.render_picker_import_view)
     assert callable(queue_view.render_queue_view)

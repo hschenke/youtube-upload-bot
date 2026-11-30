@@ -43,10 +43,7 @@ class EmailNotificationChannel:
     ) -> bool:
         if not self._settings.notify_on_upload:
             return False
-        dash_url = build_dashboard_history_url(
-            self._settings.streamlit_app_url,
-            self._settings.app_password,
-        )
+        dash_url = build_dashboard_history_url(self._settings.streamlit_app_url)
         html_body = render_upload_success_email(
             result,
             profile_name=profile_name,
@@ -58,10 +55,7 @@ class EmailNotificationChannel:
     def send_empty_queue_notice(self, profile_name: str) -> bool:
         if not self._settings.notify_on_empty_queue:
             return False
-        dash_url = build_dashboard_history_url(
-            self._settings.streamlit_app_url,
-            self._settings.app_password,
-        )
+        dash_url = build_dashboard_history_url(self._settings.streamlit_app_url)
         html_body = render_empty_queue_email(profile_name, dashboard_url=dash_url)
         return self._send("📭 YouTube-Upload-Bot: Queue ist leer", html_body)
 

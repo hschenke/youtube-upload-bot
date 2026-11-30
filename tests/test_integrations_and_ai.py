@@ -274,7 +274,6 @@ def test_email_notifications_resend_mock(monkeypatch: pytest.MonkeyPatch) -> Non
         resend_api_key="re_test_key",
         email_to="holger@example.com",
         streamlit_app_url="https://ytbot.streamlit.app",
-        app_password="pw",
     )
     channel = EmailNotificationChannel(settings)
     res = UploadResult(
@@ -289,3 +288,5 @@ def test_email_notifications_resend_mock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(sent_payloads) == 1
     assert "Nice &lt;Clip&gt;" in sent_payloads[0]["html"]
     assert "https://youtube.com/shorts/yt_1" in sent_payloads[0]["html"]
+    assert "https://ytbot.streamlit.app?view=history" in sent_payloads[0]["html"]
+    assert "token=" not in sent_payloads[0]["html"]

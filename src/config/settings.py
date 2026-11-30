@@ -147,7 +147,7 @@ class AppSettings:
     turso_url: str = ""
     turso_key: str = ""
     local_db_path: str = DEFAULT_LOCAL_DB_PATH
-    app_password: str = ""
+    allowed_google_emails: tuple[str, ...] = ()
     email_provider: str = "resend"
     resend_api_key: str = ""
     email_to: str = ""
@@ -241,7 +241,6 @@ def load_app_settings(
         turso_url=_get_config_value("TURSO_URL", secrets_map),
         turso_key=_get_config_value("TURSO_KEY", secrets_map),
         local_db_path=_get_config_value("LOCAL_DB_PATH", secrets_map, DEFAULT_LOCAL_DB_PATH),
-        app_password=_get_config_value("APP_PASSWORD", secrets_map),
         email_provider=_get_config_value("EMAIL_PROVIDER", secrets_map, "resend").lower(),
         resend_api_key=_get_config_value("RESEND_API_KEY", secrets_map),
         email_to=_get_config_value("EMAIL_TO", secrets_map),

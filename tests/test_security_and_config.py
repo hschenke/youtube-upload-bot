@@ -6,16 +6,8 @@ from pathlib import Path
 
 import pytest
 from src.config.settings import load_app_settings
-from src.domain.enums import AuthRole
-from src.domain.exceptions import InputValidationError
-from src.security.auth import (
-    LoginRateLimiter,
-    generate_admin_token,
-    generate_readonly_token,
-    resolve_credential_role,
-    verify_admin_token,
-    verify_readonly_token,
-)
+from src.domain.exceptions import GoogleAuthError, InputValidationError
+from src.security.crypto import decrypt_secret, encrypt_secret, generate_encryption_key
 from src.security.sanitization import (
     get_safe_filepath,
     mask_email_for_log,
@@ -29,27 +21,12 @@ from src.security.sanitization import (
 )
 
 
-def test_admin_and_readonly_tokens_and_rate_limiter() -> None:
-    pw = "SuperStrongPass!123"
-    adm = generate_admin_token(pw, issued_at=1_700_000_000)
-    assert adm.startswith("adm:")
-    assert verify_admin_token(adm, pw, max_age_seconds=10_000_000_000)
-    assert not verify_admin_token(adm, "wrong-password", max_age_seconds=10_000_000_000)
-
-    ro = generate_readonly_token(pw, scope="history")
-    assert verify_readonly_token(ro, pw)
-    assert resolve_credential_role(ro, pw) == AuthRole.READONLY
-    assert resolve_credential_role("wrong", pw) == AuthRole.GUEST
-    assert resolve_credential_role("", "") == AuthRole.ADMIN
-
-    limiter = LoginRateLimiter(max_attempts=2, lockout_seconds=60)
-    assert limiter.is_locked_out() == (False, 0)
-    limiter.record_failure()
-    limiter.record_failure()
-    locked, rem = limiter.is_locked_out()
-    assert locked and rem > 0
-    limiter.reset()
-    assert limiter.is_locked_out() == (False, 0)
+def test_crypto_domain_separation_prevents_cross_purpose_replay() -> None:
+    key = generate_encryption_key()
+    state_blob = encrypt_secret('{"n":"abc"}', key, purpose=b"google_oauth_state_v1")
+    assert decrypt_secret(state_blob, key, purpose=b"google_oauth_state_v1") == '{"n":"abc"}'
+    with pytest.raises(GoogleAuthError):
+        decrypt_secret(state_blob, key, purpose=b"google_refresh_token_v1")
 
 
 def test_path_traversal_and_filename_sanitization(tmp_path: Path) -> None:
