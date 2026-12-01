@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 import pytest
 from src.config.settings import load_app_settings
 from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
 from src.domain.models import DriveVideoFile, UploadRunRecord
-from src.storage.repository import create_repository
+from src.storage.repository import SqlBotRepository, create_repository
+from src.storage.sqlite_executor import SqliteExecutor
 from src.storage.turso_executor import TursoExecutor, normalize_turso_pipeline_url
 
 
@@ -34,9 +36,15 @@ def test_sqlite_repository_crud_and_triple_duplicate_guard(tmp_path: Path, monke
             duration_seconds=18.5,
             photos_media_id="pho_1",
             original_created_at="2026-10-01T12:00:00Z",
+            web_view_link="https://drive.google.com/file/d/drv_1/view",
         )
-        queued = repo.upsert_staged_video(drive_file, content_sha256="sha_abc")
+        sample_thumb = base64.b64encode(b"\xff\xd8fake-jpeg").decode("ascii")
+        queued = repo.upsert_staged_video(
+            drive_file, content_sha256="sha_abc", thumbnail_b64=sample_thumb
+        )
         assert queued.orientation == "portrait"
+        assert queued.drive_web_url == "https://drive.google.com/file/d/drv_1/view"
+        assert queued.thumbnail_b64 == sample_thumb
         assert not repo.is_already_uploaded(drive_file_id="drv_1")
 
         assert repo.claim_video_for_upload(queued.id, "shorts")
@@ -111,3 +119,82 @@ def test_turso_executor_http_pipeline(monkeypatch: pytest.MonkeyPatch) -> None:
     res = executor.execute("SELECT COUNT(*) AS cnt FROM video_queue")
     assert res.rows == [{"cnt": 3}]
     executor.close()
+
+
+def test_chronological_queue_ordering_and_legacy_column_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "legacy_bot.db"
+    # Simuliert eine bestehende v0.4.0 DB ohne `drive_web_url` und `thumbnail_b64`
+    legacy_exec = SqliteExecutor(str(db_path))
+    legacy_exec.execute(
+        """
+        CREATE TABLE video_queue (
+            id TEXT PRIMARY KEY,
+            drive_file_id TEXT NOT NULL UNIQUE,
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL DEFAULT 'video/mp4',
+            photos_media_id TEXT,
+            content_sha256 TEXT,
+            size_bytes INTEGER NOT NULL DEFAULT 0,
+            width INTEGER,
+            height INTEGER,
+            duration_seconds REAL,
+            fps REAL,
+            orientation TEXT,
+            recorded_at TEXT,
+            imported_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'queued',
+            matched_profile TEXT,
+            youtube_video_id TEXT,
+            youtube_url TEXT,
+            title_override TEXT,
+            description_override TEXT,
+            hashtags_override_json TEXT NOT NULL DEFAULT '[]',
+            generated_title TEXT,
+            generated_description TEXT,
+            generated_hashtags_json TEXT NOT NULL DEFAULT '[]',
+            drive_trashed INTEGER NOT NULL DEFAULT 0,
+            error_message TEXT,
+            uploaded_at TEXT,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    legacy_exec.close()
+
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    repo = SqlBotRepository(SqliteExecutor(str(db_path)))
+    try:
+        cols_res = repo._executor.execute("PRAGMA table_info(video_queue)")
+        col_names = {str(r["name"]) for r in cols_res.rows}
+        assert {"drive_web_url", "thumbnail_b64"} <= col_names
+
+        # Neueres Video zuerst importieren, älteres danach -> Queue muss ältestes zuerst liefern
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_newer",
+                filename="newer.mp4",
+                mime_type="video/mp4",
+                size_bytes=2000,
+                original_created_at="2026-09-10T10:00:00Z",
+            )
+        )
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_older",
+                filename="older.mp4",
+                mime_type="video/mp4",
+                size_bytes=2000,
+                original_created_at="2026-05-01T08:30:00Z",
+            )
+        )
+
+        ordered = repo.list_queued_chronological()
+        assert [v.filename for v in ordered] == ["older.mp4", "newer.mp4"]
+        assert ordered[0].drive_web_url == "https://drive.google.com/file/d/drv_older/view"
+    finally:
+        repo.close()

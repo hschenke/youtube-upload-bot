@@ -15,6 +15,7 @@ from src.ai.metadata_generator import (
     VideoMetadataGenerator,
     compose_final_metadata,
 )
+from src.config.constants import DEFAULT_SHORTS_MAX_DURATION
 from src.config.settings import AppSettings
 from src.domain.enums import (
     PrivacyStatus,
@@ -37,12 +38,95 @@ from src.integrations.drive_staging import GoogleDriveStagingClient
 from src.integrations.photos_picker import GooglePhotosPickerClient
 from src.integrations.youtube_uploader import YouTubeUploaderClient
 from src.media.filter_engine import evaluate_video_for_profile, select_candidates
-from src.media.probe import compute_file_sha256, probe_video_file
+from src.media.probe import (
+    compute_file_sha256,
+    extract_video_thumbnail_b64,
+    probe_video_file,
+)
 from src.notifications.email_channel import EmailNotificationChannel
 from src.security.google_oauth import GoogleOAuthCredentialProvider
 from src.storage.repository import SqlBotRepository, utc_now_iso
 
 logger = logging.getLogger(__name__)
+
+_AUTO_SHORTS_PROMPT = (
+    "Analyze the uploaded vertical video (audio and visuals) and create an engaging, "
+    "concise YouTube Shorts title, a natural short description, and 4 to 6 relevant "
+    "discoverable hashtags in English. Capture the core action, mood, or location "
+    "without clickbait or false claims."
+)
+
+_AUTO_STANDARD_PROMPT = (
+    "Analyze the uploaded video (audio and visuals) and write a clear, descriptive "
+    "YouTube title, an informative 2-3 sentence description, and 4 to 8 relevant "
+    "discoverable hashtags in English without clickbait or false claims."
+)
+
+
+def is_video_short(video: VideoQueueItem) -> bool:
+    """Klassifiziert Hochkant-Videos bis 180s automatisch als YouTube Short."""
+    if video.width and video.height:
+        is_portrait = video.height > video.width
+    else:
+        is_portrait = video.orientation == "portrait"
+    within_limit = (
+        video.duration_seconds is None
+        or video.duration_seconds <= DEFAULT_SHORTS_MAX_DURATION
+    )
+    return bool(is_portrait and within_limit)
+
+
+def build_auto_upload_profile(video: VideoQueueItem) -> tuple[UploadProfile, bool]:
+    """Erzeugt das automatische Standard-Profil: Shorts für Hochkant <=180s, sonst uneingeschränkt."""
+    is_short = is_video_short(video)
+    if is_short:
+        return (
+            UploadProfile(
+                name="shorts",
+                display_name="YouTube Shorts",
+                enabled=True,
+                orientation=VideoOrientation.PORTRAIT,
+                min_aspect_ratio=None,
+                max_aspect_ratio=None,
+                min_duration_seconds=None,
+                max_duration_seconds=DEFAULT_SHORTS_MAX_DURATION,
+                min_width=None,
+                min_height=None,
+                privacy_status=PrivacyStatus.PUBLIC,
+                category_id="22",
+                made_for_kids=False,
+                language="en",
+                required_hashtags=("#Shorts",),
+                default_tags=("shorts", "shortvideo"),
+                description_footer="",
+                ai_prompt=_AUTO_SHORTS_PROMPT,
+            ),
+            True,
+        )
+
+    return (
+        UploadProfile(
+            name="standard",
+            display_name="YouTube Video",
+            enabled=True,
+            orientation=VideoOrientation.ANY,
+            min_aspect_ratio=None,
+            max_aspect_ratio=None,
+            min_duration_seconds=None,
+            max_duration_seconds=None,
+            min_width=None,
+            min_height=None,
+            privacy_status=PrivacyStatus.PUBLIC,
+            category_id="22",
+            made_for_kids=False,
+            language="en",
+            required_hashtags=(),
+            default_tags=("video",),
+            description_footer="",
+            ai_prompt=_AUTO_STANDARD_PROMPT,
+        ),
+        False,
+    )
 
 
 @dataclass(frozen=True)
@@ -66,16 +150,19 @@ class _RunCounters:
     failed: int = 0
     uploaded_video_ids: list[str] | None = None
     errors: list[str] | None = None
+    preview_notes: list[str] | None = None
 
     def __post_init__(self) -> None:
         if self.uploaded_video_ids is None:
             self.uploaded_video_ids = []
         if self.errors is None:
             self.errors = []
+        if self.preview_notes is None:
+            self.preview_notes = []
 
 
 class UploadPipelineService:
-    """Koordiniert Ingest, Drive-Sync, Profilfilterung, KI-Metadaten, Upload und Cleanup."""
+    """Koordiniert Ingest, Drive-Sync, Chronologie-Queue, KI-Metadaten, Upload und Cleanup."""
 
     def __init__(
         self,
@@ -88,6 +175,7 @@ class UploadPipelineService:
         metadata_generator: VideoMetadataGenerator | None = None,
         notifier: EmailNotificationChannel | None = None,
         probe_fn: Callable[[Path], MediaProbeResult] = probe_video_file,
+        thumbnail_fn: Callable[[Path], str | None] = extract_video_thumbnail_b64,
     ) -> None:
         self._settings = settings
         self._repo = repository
@@ -103,6 +191,7 @@ class UploadPipelineService:
         self._fallback_gen = TemplateVideoMetadataGenerator()
         self._notifier = notifier or EmailNotificationChannel(settings)
         self._probe_fn = probe_fn
+        self._thumbnail_fn = thumbnail_fn
 
     @staticmethod
     def _build_metadata_generator(settings: AppSettings) -> VideoMetadataGenerator:
@@ -148,6 +237,7 @@ class UploadPipelineService:
                         skipped += 1
                         continue
                     probe_res = self._try_probe(local_path)
+                    thumb_b64 = self._try_extract_thumbnail(local_path)
                     drive_file = self._drive.upload_video_file(
                         local_path,
                         filename=item.filename,
@@ -157,6 +247,8 @@ class UploadPipelineService:
                         original_created_at=item.create_time
                         or (probe_res.creation_time if probe_res else None),
                     )
+                    if not thumb_b64:
+                        thumb_b64 = self._try_download_drive_thumbnail(drive_file.thumbnail_link)
                     staged = self._repo.upsert_staged_video(
                         drive_file,
                         width=probe_res.display_width if probe_res else item.width,
@@ -164,6 +256,7 @@ class UploadPipelineService:
                         duration_seconds=probe_res.duration_seconds if probe_res else None,
                         fps=probe_res.fps if probe_res else item.fps,
                         content_sha256=sha256_hex,
+                        thumbnail_b64=thumb_b64,
                     )
                     imported += 1
                     imported_names.append(item.filename)
@@ -182,169 +275,17 @@ class UploadPipelineService:
             tuple(imported_ids),
         )
 
-    def generate_metadata_preview(
-        self,
-        video_id: str,
-        profile_name: str,
-    ) -> GeneratedVideoMetadata:
-        """Lädt ein gestagtes Video temporär, prüft mit ffprobe und generiert KI-Metadaten."""
-        video = self._repo.get_video_by_id(video_id)
-        if video is None:
-            raise BotError(f"Video '{video_id}' nicht in der Queue gefunden.")
-        profile = self._repo.get_profile(profile_name)
-        if profile is None:
-            raise BotError(f"Upload-Profil '{profile_name}' nicht gefunden.")
-
-        with tempfile.TemporaryDirectory(prefix="ytbot_preview_") as tmp_dir:
-            local_path = self._drive.download_video_to_path(
-                video.drive_file_id,
-                video.filename,
-                Path(tmp_dir),
-            )
-            sha256_hex = compute_file_sha256(local_path)
-            probe_res = self._try_probe(local_path)
-            if probe_res is not None:
-                self._repo.update_probe_metadata(
-                    video.id,
-                    width=probe_res.display_width,
-                    height=probe_res.display_height,
-                    duration_seconds=probe_res.duration_seconds,
-                    fps=probe_res.fps,
-                    content_sha256=sha256_hex,
-                    recorded_at=probe_res.creation_time,
-                )
-            refreshed = self._repo.get_video_by_id(video.id) or video
-            return self._generate_metadata(local_path, refreshed, profile)
-
-    def upload_single_staged_video(
-        self,
-        video_id: str,
-        *,
-        profile_name: str,
-        title: str,
-        description: str,
-        hashtags: Sequence[str],
-        privacy_status: PrivacyStatus,
-    ) -> UploadResult:
-        """Lädt ein einzelnes Wizard-Video direkt nach YouTube hoch und räumt Drive auf."""
-        video = self._repo.get_video_by_id(video_id)
-        if video is None:
-            raise BotError(f"Video '{video_id}' nicht in der Queue gefunden.")
-        profile = self._repo.get_profile(profile_name)
-        if profile is None:
-            raise BotError(f"Upload-Profil '{profile_name}' nicht gefunden.")
-
-        if video.status in {VideoQueueStatus.FAILED, VideoQueueStatus.SKIPPED}:
-            self._repo.update_video_status(video.id, VideoQueueStatus.QUEUED, error_message=None)
-
-        if not self._repo.claim_video_for_upload(video.id, profile.name):
-            raise BotError(f"Video '{video.filename}' ist aktuell nicht zum Upload freigegeben.")
-
-        run_id = f"run_{secrets.token_hex(6)}"
-        started_at = utc_now_iso()
-
-        try:
-            with tempfile.TemporaryDirectory(prefix="ytbot_wizard_") as tmp_dir:
-                local_path = self._drive.download_video_to_path(
-                    video.drive_file_id,
-                    video.filename,
-                    Path(tmp_dir),
-                )
-                sha256_hex = compute_file_sha256(local_path)
-                probe_res = self._try_probe(local_path)
-                if probe_res is not None:
-                    self._repo.update_probe_metadata(
-                        video.id,
-                        width=probe_res.display_width,
-                        height=probe_res.display_height,
-                        duration_seconds=probe_res.duration_seconds,
-                        fps=probe_res.fps,
-                        content_sha256=sha256_hex,
-                        recorded_at=probe_res.creation_time,
-                    )
-                refreshed = self._repo.get_video_by_id(video.id) or video
-
-                if self._repo.is_already_uploaded(
-                    drive_file_id=refreshed.drive_file_id,
-                    photos_media_id=refreshed.photos_media_id,
-                    content_sha256=sha256_hex,
-                ):
-                    self._repo.update_video_status(
-                        refreshed.id,
-                        VideoQueueStatus.SKIPPED,
-                        error_message="Duplikat: identischer Video-Hash bereits hochgeladen.",
-                    )
-                    raise BotError("Dieses Video wurde bereits hochgeladen (Duplikatschutz).")
-
-                raw_meta = GeneratedVideoMetadata(
-                    title=title,
-                    description=description,
-                    hashtags=list(hashtags),
-                    tags=list(profile.default_tags),
-                )
-                final_meta = compose_final_metadata(
-                    raw_meta,
-                    profile,
-                    VideoQueueItem(
-                        id=refreshed.id,
-                        drive_file_id=refreshed.drive_file_id,
-                        filename=refreshed.filename,
-                    ),
-                )
-                is_short = profile.orientation == VideoOrientation.PORTRAIT
-                upload_res = self._youtube.upload_video(
-                    local_path,
-                    metadata=final_meta,
-                    privacy_status=privacy_status,
-                    category_id=profile.category_id,
-                    made_for_kids=profile.made_for_kids,
-                    is_short=is_short,
-                )
-                drive_trashed = self._trash_drive_copy_safely(refreshed.drive_file_id)
-                self._repo.mark_video_uploaded(
-                    refreshed.id,
-                    profile_name=profile.name,
-                    youtube_video_id=upload_res.video_id,
-                    youtube_url=upload_res.youtube_url,
-                    generated_title=upload_res.title,
-                    generated_description=upload_res.description,
-                    generated_hashtags=final_meta.hashtags,
-                    drive_trashed=drive_trashed,
-                )
-                self._repo.record_upload_run(
-                    UploadRunRecord(
-                        run_id=run_id,
-                        started_at=started_at,
-                        finished_at=utc_now_iso(),
-                        trigger_source=TriggerSource.STREAMLIT,
-                        profile_name=profile.name,
-                        dry_run=False,
-                        status=RunStatus.SUCCESS,
-                        scanned_count=1,
-                        eligible_count=1,
-                        uploaded_count=1,
-                        uploaded_video_ids=(upload_res.video_id,),
-                        summary_message=f"Wizard-Upload erfolgreich: {upload_res.title}",
-                    )
-                )
-                self._notify_single_upload(upload_res, profile_name=profile.name)
-                return upload_res
-        except Exception as exc:
-            if not isinstance(exc, BotError) or "Duplikatschutz" not in str(exc):
-                self._repo.update_video_status(
-                    video.id,
-                    VideoQueueStatus.FAILED,
-                    error_message=str(exc)[:400],
-                )
-            raise
-
     def sync_drive_queue(self) -> tuple[int, int]:
         """Synchronisiert alle Videos aus dem Drive-Staging-Ordner in die Queue-Tabelle."""
         staged_files = self._drive.list_staged_videos()
         active_ids: set[str] = set()
         for drive_file in staged_files:
             active_ids.add(drive_file.drive_file_id)
-            self._repo.upsert_staged_video(drive_file)
+            existing = self._repo.get_video_by_drive_id(drive_file.drive_file_id)
+            thumb_b64 = None
+            if (existing is None or not existing.thumbnail_b64) and drive_file.thumbnail_link:
+                thumb_b64 = self._try_download_drive_thumbnail(drive_file.thumbnail_link)
+            self._repo.upsert_staged_video(drive_file, thumbnail_b64=thumb_b64)
         missing_skipped = self._repo.mark_missing_drive_videos_skipped(active_ids)
         return len(staged_files), missing_skipped
 
@@ -358,28 +299,37 @@ class UploadPipelineService:
         video_id: str = "",
         trigger_source: TriggerSource = TriggerSource.CLI,
     ) -> UploadRunRecord:
-        """Führt den vollständigen Sync-, Filter-, Analyse- und Upload-Zyklus aus."""
+        """Führt Sync, chronologische Auswahl, KI-Metadaten, Upload und Cleanup aus."""
         run_id = f"run_{secrets.token_hex(6)}"
         started_at = utc_now_iso()
         counters = _RunCounters()
+        clean_profile = profile_name.strip().lower()
 
         try:
             scanned, _ = self.sync_drive_queue()
             counters.scanned = scanned
-            profiles = self._resolve_target_profiles(profile_name)
-            all_queued = self._repo.list_videos(status=VideoQueueStatus.QUEUED, limit=1000)
-
-            for profile in profiles:
-                self._process_profile(
-                    profile=profile,
-                    queued_videos=all_queued,
+            if clean_profile:
+                profiles = self._resolve_target_profiles(clean_profile)
+                all_queued = self._repo.list_queued_chronological(limit=1000)
+                for profile in profiles:
+                    self._process_profile(
+                        profile=profile,
+                        queued_videos=all_queued,
+                        dry_run=dry_run,
+                        privacy_override=privacy_override,
+                        max_uploads_override=max_uploads_override,
+                        target_video_id=video_id.strip(),
+                        counters=counters,
+                    )
+                    all_queued = self._repo.list_queued_chronological(limit=1000)
+            else:
+                self._process_chronological_queue(
                     dry_run=dry_run,
                     privacy_override=privacy_override,
                     max_uploads_override=max_uploads_override,
                     target_video_id=video_id.strip(),
                     counters=counters,
                 )
-                all_queued = self._repo.list_videos(status=VideoQueueStatus.QUEUED, limit=1000)
         except Exception as exc:
             logger.exception("Kritischer Pipeline-Fehler in Run '%s': %s", run_id, exc)
             counters.failed += 1
@@ -388,12 +338,13 @@ class UploadPipelineService:
 
         run_status = self._determine_run_status(counters)
         summary = self._build_run_summary(counters, dry_run=dry_run)
+        profile_label = clean_profile or "auto"
         run_record = UploadRunRecord(
             run_id=run_id,
             started_at=started_at,
             finished_at=utc_now_iso(),
             trigger_source=trigger_source,
-            profile_name=profile_name or "active",
+            profile_name=profile_label,
             dry_run=dry_run,
             status=run_status,
             scanned_count=counters.scanned,
@@ -405,8 +356,39 @@ class UploadPipelineService:
             summary_message=summary,
         )
         self._repo.record_upload_run(run_record)
-        self._send_run_notifications(run_record, counters.errors or [], profile_name=profile_name)
+        self._send_run_notifications(run_record, counters.errors or [], profile_name=profile_label)
         return run_record
+
+    def _process_chronological_queue(
+        self,
+        *,
+        dry_run: bool,
+        privacy_override: PrivacyStatus | None,
+        max_uploads_override: int | None,
+        target_video_id: str,
+        counters: _RunCounters,
+    ) -> None:
+        candidates = self._repo.list_queued_chronological(limit=1000)
+        if target_video_id:
+            candidates = [c for c in candidates if c.id == target_video_id]
+
+        counters.eligible += len(candidates)
+        upload_limit = (
+            max_uploads_override if max_uploads_override and max_uploads_override > 0 else 1
+        )
+        uploaded_count = 0
+        for candidate in candidates:
+            if uploaded_count >= upload_limit:
+                break
+            outcome = self._process_single_candidate(
+                candidate=candidate,
+                explicit_profile=None,
+                dry_run=dry_run,
+                privacy_override=privacy_override,
+                counters=counters,
+            )
+            if outcome == "uploaded":
+                uploaded_count += 1
 
     def _resolve_target_profiles(self, profile_name: str) -> list[UploadProfile]:
         clean = profile_name.strip().lower()
@@ -448,7 +430,7 @@ class UploadPipelineService:
                 break
             outcome = self._process_single_candidate(
                 candidate=candidate,
-                profile=profile,
+                explicit_profile=profile,
                 dry_run=dry_run,
                 privacy_override=privacy_override,
                 counters=counters,
@@ -460,7 +442,7 @@ class UploadPipelineService:
         self,
         *,
         candidate: VideoQueueItem,
-        profile: UploadProfile,
+        explicit_profile: UploadProfile | None,
         dry_run: bool,
         privacy_override: PrivacyStatus | None,
         counters: _RunCounters,
@@ -474,6 +456,9 @@ class UploadPipelineService:
                 )
                 sha256_hex = compute_file_sha256(local_path)
                 probe_res = self._probe_fn(local_path)
+                thumb_b64 = (
+                    None if candidate.thumbnail_b64 else self._try_extract_thumbnail(local_path)
+                )
                 self._repo.update_probe_metadata(
                     candidate.id,
                     width=probe_res.display_width,
@@ -482,18 +467,25 @@ class UploadPipelineService:
                     fps=probe_res.fps,
                     content_sha256=sha256_hex,
                     recorded_at=probe_res.creation_time,
+                    thumbnail_b64=thumb_b64,
                 )
                 refreshed = self._repo.get_video_by_id(candidate.id) or candidate
-                evaluation = evaluate_video_for_profile(refreshed, profile)
-                if not evaluation.matched:
-                    logger.info(
-                        "Video '%s' nach exaktem ffprobe für '%s' ausgeschlossen: %s",
-                        refreshed.filename,
-                        profile.name,
-                        "; ".join(evaluation.reasons),
-                    )
-                    counters.skipped += 1
-                    return "skipped"
+
+                if explicit_profile is not None:
+                    evaluation = evaluate_video_for_profile(refreshed, explicit_profile)
+                    if not evaluation.matched:
+                        logger.info(
+                            "Video '%s' nach exaktem ffprobe für '%s' ausgeschlossen: %s",
+                            refreshed.filename,
+                            explicit_profile.name,
+                            "; ".join(evaluation.reasons),
+                        )
+                        counters.skipped += 1
+                        return "skipped"
+                    effective_profile = explicit_profile
+                    is_short = explicit_profile.orientation == VideoOrientation.PORTRAIT
+                else:
+                    effective_profile, is_short = build_auto_upload_profile(refreshed)
 
                 if self._repo.is_already_uploaded(
                     drive_file_id=refreshed.drive_file_id,
@@ -508,36 +500,41 @@ class UploadPipelineService:
                     counters.skipped += 1
                     return "skipped"
 
-                metadata = self._generate_metadata(local_path, refreshed, profile)
+                metadata = self._generate_metadata(local_path, refreshed, effective_profile)
                 if dry_run:
+                    kind_label = "Short" if is_short else "Video"
                     logger.info(
-                        "[DRY-RUN] Würde '%s' als '%s' hochladen.",
+                        "[DRY-RUN] Würde '%s' (%s) als '%s' hochladen.",
                         refreshed.filename,
+                        kind_label,
                         metadata.title,
                     )
                     counters.uploaded += 1
                     if counters.uploaded_video_ids is not None:
                         counters.uploaded_video_ids.append(f"dry:{refreshed.id}")
+                    if counters.preview_notes is not None:
+                        counters.preview_notes.append(
+                            f"{refreshed.filename} ({kind_label}) -> Titel: '{metadata.title}'"
+                        )
                     return "uploaded"
 
-                if not self._repo.claim_video_for_upload(refreshed.id, profile.name):
+                if not self._repo.claim_video_for_upload(refreshed.id, effective_profile.name):
                     counters.skipped += 1
                     return "skipped"
 
-                privacy = privacy_override or profile.privacy_status
-                is_short = profile.orientation == VideoOrientation.PORTRAIT
+                privacy = privacy_override or effective_profile.privacy_status
                 upload_res = self._youtube.upload_video(
                     local_path,
                     metadata=metadata,
                     privacy_status=privacy,
-                    category_id=profile.category_id,
-                    made_for_kids=profile.made_for_kids,
+                    category_id=effective_profile.category_id,
+                    made_for_kids=effective_profile.made_for_kids,
                     is_short=is_short,
                 )
                 drive_trashed = self._trash_drive_copy_safely(refreshed.drive_file_id)
                 self._repo.mark_video_uploaded(
                     refreshed.id,
-                    profile_name=profile.name,
+                    profile_name=effective_profile.name,
                     youtube_video_id=upload_res.video_id,
                     youtube_url=upload_res.youtube_url,
                     generated_title=upload_res.title,
@@ -548,7 +545,7 @@ class UploadPipelineService:
                 counters.uploaded += 1
                 if counters.uploaded_video_ids is not None:
                     counters.uploaded_video_ids.append(upload_res.video_id)
-                self._notify_single_upload(upload_res, profile_name=profile.name)
+                self._notify_single_upload(upload_res, profile_name=effective_profile.name)
                 return "uploaded"
             except Exception as exc:
                 counters.failed += 1
@@ -605,6 +602,21 @@ class UploadPipelineService:
             logger.warning("ffprobe beim Ingest übersprungen (%s): %s", video_path.name, exc)
             return None
 
+    def _try_extract_thumbnail(self, video_path: Path) -> str | None:
+        try:
+            return self._thumbnail_fn(video_path)
+        except Exception as exc:
+            logger.debug("Thumbnail-Extraktion übersprungen (%s): %s", video_path.name, exc)
+            return None
+
+    def _try_download_drive_thumbnail(self, thumbnail_link: str | None) -> str | None:
+        if not thumbnail_link:
+            return None
+        downloader = getattr(self._drive, "download_thumbnail_b64", None)
+        if not callable(downloader):
+            return None
+        return downloader(thumbnail_link)
+
     def _notify_single_upload(self, result: UploadResult, *, profile_name: str) -> None:
         remaining = len(self._repo.list_videos(status=VideoQueueStatus.QUEUED, limit=1000))
         self._notifier.send_upload_success(
@@ -640,8 +652,11 @@ class UploadPipelineService:
     @staticmethod
     def _build_run_summary(counters: _RunCounters, *, dry_run: bool) -> str:
         prefix = "[DRY-RUN] " if dry_run else ""
-        return (
+        base = (
             f"{prefix}Gescannt: {counters.scanned}, Passend: {counters.eligible}, "
             f"Hochgeladen: {counters.uploaded}, Übersprungen: {counters.skipped}, "
             f"Fehler: {counters.failed}."
         )
+        if counters.preview_notes:
+            return f"{base} ({' | '.join(counters.preview_notes)})"
+        return base

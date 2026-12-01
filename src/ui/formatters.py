@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+from datetime import datetime
+
 from src.domain.enums import RunStatus, VideoQueueStatus
 
 
@@ -32,6 +35,30 @@ def format_resolution(width: int | None, height: int | None) -> str:
     if not width or not height:
         return "unbekannt"
     return f"{width}×{height}"
+
+
+def format_recorded_at(iso_timestamp: str | None) -> str:
+    """Formatiert einen ISO-8601-Zeitstempel lesbar (`DD.MM.YYYY HH:MM`)."""
+    raw = (iso_timestamp or "").strip()
+    if not raw:
+        return "unbekannt"
+    normalized = raw.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(normalized)
+        return parsed.strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        return raw[:16].replace("T", " ")
+
+
+def decode_thumbnail_bytes(thumbnail_b64: str | None) -> bytes | None:
+    """Dekodiert ein gespeichertes Base64-Thumbnail sicher oder liefert `None`."""
+    raw = (thumbnail_b64 or "").strip()
+    if not raw:
+        return None
+    try:
+        return base64.b64decode(raw, validate=True)
+    except Exception:
+        return None
 
 
 def format_status_badge(status: VideoQueueStatus) -> str:

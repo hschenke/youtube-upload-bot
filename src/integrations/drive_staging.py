@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 from pathlib import Path
 from typing import Any
 
+import requests
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
@@ -13,17 +15,23 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 from src.config.constants import (
     DEFAULT_STAGING_FOLDER_NAME,
     DRIVE_CHUNK_SIZE_BYTES,
+    DRIVE_WEB_URL_TEMPLATE,
+    MAX_THUMBNAIL_BYTES,
     MAX_VIDEO_FILE_SIZE_BYTES,
 )
-from src.domain.exceptions import DriveStagingError
+from src.domain.exceptions import DriveStagingError, InputValidationError
 from src.domain.models import DriveVideoFile
 from src.security.google_oauth import GoogleOAuthCredentialProvider
-from src.security.sanitization import get_safe_filepath, sanitize_filename
+from src.security.sanitization import (
+    get_safe_filepath,
+    sanitize_filename,
+    validate_google_media_url,
+)
 
 logger = logging.getLogger(__name__)
 _DRIVE_FILE_FIELDS = (
     "id, name, mimeType, size, createdTime, modifiedTime, trashed, "
-    "videoMediaMetadata, appProperties"
+    "webViewLink, thumbnailLink, videoMediaMetadata, appProperties"
 )
 
 
@@ -39,9 +47,10 @@ def _parse_drive_video(raw: dict[str, Any]) -> DriveVideoFile:
     width = int(v_meta["width"]) if isinstance(v_meta, dict) and v_meta.get("width") else None
     height = int(v_meta["height"]) if isinstance(v_meta, dict) and v_meta.get("height") else None
 
+    file_id = str(raw["id"])
     return DriveVideoFile(
-        drive_file_id=str(raw["id"]),
-        filename=sanitize_filename(str(raw.get("name") or f"{raw['id']}.mp4")),
+        drive_file_id=file_id,
+        filename=sanitize_filename(str(raw.get("name") or f"{file_id}.mp4")),
         mime_type=str(raw.get("mimeType") or "video/mp4"),
         size_bytes=int(raw.get("size") or 0),
         created_time=str(raw["createdTime"]) if raw.get("createdTime") else None,
@@ -60,6 +69,12 @@ def _parse_drive_video(raw: dict[str, Any]) -> DriveVideoFile:
             else None
         ),
         trashed=bool(raw.get("trashed", False)),
+        web_view_link=(
+            str(raw["webViewLink"])
+            if raw.get("webViewLink")
+            else DRIVE_WEB_URL_TEMPLATE.format(file_id=file_id)
+        ),
+        thumbnail_link=str(raw["thumbnailLink"]) if raw.get("thumbnailLink") else None,
     )
 
 
@@ -258,3 +273,38 @@ class GoogleDriveStagingClient:
             raise DriveStagingError(
                 f"Drive-Datei '{drive_file_id}' konnte nicht in den Papierkorb verschoben werden: {exc}"
             ) from exc
+
+    def download_thumbnail_b64(self, thumbnail_link: str | None) -> str | None:
+        """Lädt ein kleines Drive-Vorschaubild sicher herunter und liefert es als Base64."""
+        if not thumbnail_link:
+            return None
+        try:
+            safe_url = validate_google_media_url(thumbnail_link)
+            token = self._creds.get_access_token()
+            with requests.get(
+                safe_url,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=15.0,
+                stream=True,
+                allow_redirects=False,
+            ) as resp:
+                if resp.status_code != 200:
+                    return None
+                validate_google_media_url(resp.url)
+                ctype = str(resp.headers.get("content-type") or "").lower()
+                if not ctype.startswith("image/"):
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=16384):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_THUMBNAIL_BYTES:
+                        return None
+                    chunks.append(chunk)
+                raw = b"".join(chunks)
+                return base64.b64encode(raw).decode("ascii") if raw else None
+        except (InputValidationError, requests.RequestException, Exception) as exc:
+            logger.debug("Drive-Thumbnail-Download übersprungen: %s", exc)
+            return None

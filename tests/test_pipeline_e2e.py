@@ -1,7 +1,8 @@
-"""End-to-End Pipeline-Tests (Sync, Probe, Duplikatschutz, Dry-Run, Live-Upload & Trash)."""
+"""End-to-End Pipeline-Tests (Ingest, Chronologie, Auto-Shorts/Landscape, Dry-Run, Live-Upload & Trash)."""
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 
 from src.config.settings import load_app_settings
@@ -26,7 +27,11 @@ class _FakePicker:
         self.deleted_sessions: list[str] = []
 
     def get_session(self, session_id: str) -> PickerSessionInfo:
-        return PickerSessionInfo(session_id=session_id, picker_uri="https://photos.google.com/p", media_items_set=True)
+        return PickerSessionInfo(
+            session_id=session_id,
+            picker_uri="https://photos.google.com/p",
+            media_items_set=True,
+        )
 
     def list_video_items(self, session_id: str) -> list[PickedVideoItem]:
         return list(self._items)
@@ -54,8 +59,9 @@ class _FakeDrive:
 
     def upload_video_file(self, local_path: Path, **kwargs: object) -> DriveVideoFile:
         self.uploaded_to_drive.append(str(kwargs["filename"]))
+        file_id = f"drv_{len(self._files) + 1}"
         df = DriveVideoFile(
-            drive_file_id=f"drv_{len(self._files) + 1}",
+            drive_file_id=file_id,
             filename=str(kwargs["filename"]),
             mime_type=str(kwargs.get("mime_type") or "video/mp4"),
             size_bytes=local_path.stat().st_size,
@@ -64,6 +70,7 @@ class _FakeDrive:
             duration_seconds=22.0,
             photos_media_id=str(kwargs.get("photos_media_id") or ""),
             original_created_at=str(kwargs.get("original_created_at") or ""),
+            web_view_link=f"https://drive.google.com/file/d/{file_id}/view",
         )
         self._files.append(df)
         return df
@@ -79,14 +86,27 @@ class _FakeDrive:
 
 class _FakeYouTube:
     def __init__(self) -> None:
-        self.uploads: list[str] = []
+        self.uploads: list[tuple[str, bool]] = []
 
-    def upload_video(self, local_path: Path, *, metadata: GeneratedVideoMetadata, privacy_status: PrivacyStatus, **kwargs: object) -> UploadResult:
+    def upload_video(
+        self,
+        local_path: Path,
+        *,
+        metadata: GeneratedVideoMetadata,
+        privacy_status: PrivacyStatus,
+        is_short: bool = False,
+        **kwargs: object,
+    ) -> UploadResult:
         vid_id = f"yt_{len(self.uploads) + 1}"
-        self.uploads.append(vid_id)
+        self.uploads.append((vid_id, is_short))
+        url = (
+            f"https://youtube.com/shorts/{vid_id}"
+            if is_short
+            else f"https://www.youtube.com/watch?v={vid_id}"
+        )
         return UploadResult(
             video_id=vid_id,
-            youtube_url=f"https://youtube.com/shorts/{vid_id}",
+            youtube_url=url,
             title=metadata.title,
             description=metadata.description,
             tags=tuple(metadata.tags),
@@ -95,12 +115,17 @@ class _FakeYouTube:
 
 
 class _FakeAI:
-    def generate(self, video_path: Path, video: VideoQueueItem, profile: UploadProfile) -> GeneratedVideoMetadata:
+    def generate(
+        self,
+        video_path: Path,
+        video: VideoQueueItem,
+        profile: UploadProfile,
+    ) -> GeneratedVideoMetadata:
         return GeneratedVideoMetadata(
             title=f"AI Title for {video.filename}",
-            description="Generated AI description #Shorts",
-            hashtags=["#Shorts", "#Travel"],
-            tags=["shorts", "travel"],
+            description="Generated AI description",
+            hashtags=["#Shorts"] if "#Shorts" in profile.required_hashtags else ["#Travel"],
+            tags=["shorts"] if "#Shorts" in profile.required_hashtags else ["video"],
         )
 
 
@@ -125,11 +150,21 @@ class _FakeNotifier:
 
 def _fake_probe(video_path: Path) -> MediaProbeResult:
     if "landscape" in video_path.name:
-        return MediaProbeResult(1920, 1080, 1920, 1080, 0, 30.0, 30.0, "h264", True)
-    return MediaProbeResult(1920, 1080, 1080, 1920, 90, 25.0, 30.0, "h264", True, "2026-07-15T10:00:00Z")
+        return MediaProbeResult(
+            1920, 1080, 1920, 1080, 0, 240.0, 30.0, "h264", True, "2026-08-20T12:00:00Z"
+        )
+    return MediaProbeResult(
+        1920, 1080, 1080, 1920, 90, 25.0, 30.0, "h264", True, "2026-07-15T10:00:00Z"
+    )
 
 
-def test_full_pipeline_ingest_dry_run_live_upload_and_empty_queue(tmp_path: Path, monkeypatch: object) -> None:
+def _fake_thumb(video_path: Path) -> str:
+    return base64.b64encode(b"\xff\xd8thumb").decode("ascii")
+
+
+def test_full_pipeline_chronological_auto_shorts_and_unrestricted_landscape(
+    tmp_path: Path, monkeypatch: object
+) -> None:
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "e2e.db"))  # type: ignore[attr-defined]
     monkeypatch.delenv("TURSO_URL", raising=False)  # type: ignore[attr-defined]
     settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
@@ -138,7 +173,13 @@ def test_full_pipeline_ingest_dry_run_live_upload_and_empty_queue(tmp_path: Path
     try:
         picker = _FakePicker(
             [
-                PickedVideoItem("pho_1", "short_1.mp4", "video/mp4", "https://lh3.googleusercontent.com/1", "2026-07-15T10:00:00Z"),
+                PickedVideoItem(
+                    "pho_1",
+                    "short_1.mp4",
+                    "video/mp4",
+                    "https://lh3.googleusercontent.com/1",
+                    "2026-07-15T10:00:00Z",
+                ),
             ]
         )
         drive = _FakeDrive(
@@ -150,7 +191,9 @@ def test_full_pipeline_ingest_dry_run_live_upload_and_empty_queue(tmp_path: Path
                     size_bytes=5000,
                     width=1920,
                     height=1080,
-                    duration_seconds=30.0,
+                    duration_seconds=240.0,
+                    original_created_at="2026-08-20T12:00:00Z",
+                    web_view_link="https://drive.google.com/file/d/drv_landscape/view",
                 )
             ]
         )
@@ -166,59 +209,57 @@ def test_full_pipeline_ingest_dry_run_live_upload_and_empty_queue(tmp_path: Path
             metadata_generator=_FakeAI(),
             notifier=notifier,  # type: ignore[arg-type]
             probe_fn=_fake_probe,
+            thumbnail_fn=_fake_thumb,
         )
 
-        # 1. Picker Ingest
+        # 1. Picker Ingest inkl. Thumbnail & Drive-Link
         summary = service.import_from_picker_session("sess_99")
         assert summary.imported_count == 1
         assert picker.deleted_sessions == ["sess_99"]
+        imported_item = repo.get_video_by_id(summary.imported_video_ids[0])
+        assert imported_item is not None
+        assert imported_item.thumbnail_b64 is not None
+        assert imported_item.drive_web_url is not None
 
-        # 2. Dry-Run (darf weder YouTube noch Drive-Papierkorb auslösen)
-        dry_run = service.run_scheduled_upload(profile_name="shorts", dry_run=True)
+        # 2. Dry-Run (ältestes Video zuerst = short_1.mp4, ohne Upload/Trash)
+        dry_run = service.run_scheduled_upload(dry_run=True)
         assert dry_run.status == RunStatus.SUCCESS
         assert dry_run.uploaded_count == 1
+        assert "AI Title for short_1.mp4" in dry_run.summary_message
         assert yt.uploads == []
         assert drive.trashed == []
 
-        # 3. Live-Run (lädt nur das Portrait-Short hoch, lässt Landscape unberührt, verschiebt Short in Drive-Papierkorb)
-        live_run = service.run_scheduled_upload(
-            profile_name="shorts",
+        # 3. Live-Run #1 (lädt ältestes Video short_1.mp4 automatisch als Short hoch)
+        live_1 = service.run_scheduled_upload(
             dry_run=False,
             trigger_source=TriggerSource.GITHUB_ACTIONS,
         )
-        assert live_run.status == RunStatus.SUCCESS
-        assert live_run.uploaded_count == 1
-        assert yt.uploads == ["yt_1"]
-        assert len(drive.trashed) == 1
-        assert notifier.success_calls == 1
+        assert live_1.status == RunStatus.SUCCESS
+        assert live_1.uploaded_count == 1
+        assert yt.uploads == [("yt_1", True)]
+        assert drive.trashed == ["drv_2"]
 
-        # Landscape bleibt in Queue; Short ist uploaded + drive_trashed
-        queued = repo.list_videos(status=VideoQueueStatus.QUEUED)
+        # Nur landscape_clip.mp4 bleibt noch in Queue
+        queued = repo.list_queued_chronological()
         assert [v.filename for v in queued] == ["landscape_clip.mp4"]
 
-        # 4. Nächster Run für 'shorts' → Queue leer → Benachrichtigung
-        empty_run = service.run_scheduled_upload(profile_name="shorts", dry_run=False)
+        # 4. Live-Run #2 (lädt Landscape uneingeschränkt als Standard-Video hoch)
+        live_2 = service.run_scheduled_upload(
+            dry_run=False,
+            trigger_source=TriggerSource.STREAMLIT,
+        )
+        assert live_2.status == RunStatus.SUCCESS
+        assert yt.uploads == [("yt_1", True), ("yt_2", False)]
+        done_landscape = repo.get_video_by_id(queued[0].id)
+        assert done_landscape is not None
+        assert done_landscape.status == VideoQueueStatus.UPLOADED
+        assert done_landscape.youtube_url == "https://www.youtube.com/watch?v=yt_2"
+        assert done_landscape.drive_trashed is True
+        assert notifier.success_calls == 2
+
+        # 5. Live-Run #3 -> Queue leer -> Benachrichtigung
+        empty_run = service.run_scheduled_upload(dry_run=False)
         assert empty_run.status == RunStatus.EMPTY
         assert notifier.empty_calls == 1
-
-        # 5. Wizard-Preview & Einzel-Upload auf Landscape-Video
-        landscape_item = repo.list_videos(status=VideoQueueStatus.QUEUED)[0]
-        preview = service.generate_metadata_preview(landscape_item.id, "landscape")
-        assert "landscape_clip.mp4" in preview.title
-
-        wiz_res = service.upload_single_staged_video(
-            landscape_item.id,
-            profile_name="landscape",
-            title="Custom Wizard Title",
-            description="Wizard description",
-            hashtags=["#Landscape"],
-            privacy_status=PrivacyStatus.UNLISTED,
-        )
-        assert wiz_res.video_id == "yt_2"
-        assert wiz_res.privacy_status == PrivacyStatus.UNLISTED
-        done_item = repo.get_video_by_id(landscape_item.id)
-        assert done_item is not None
-        assert done_item.status == VideoQueueStatus.UPLOADED
-        assert done_item.drive_trashed is True
     finally:
         repo.close()

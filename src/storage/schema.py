@@ -58,6 +58,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         generated_title TEXT,
         generated_description TEXT,
         generated_hashtags_json TEXT NOT NULL DEFAULT '[]',
+        drive_web_url TEXT,
+        thumbnail_b64 TEXT,
         drive_trashed INTEGER NOT NULL DEFAULT 0,
         error_message TEXT,
         uploaded_at TEXT,

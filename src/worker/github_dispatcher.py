@@ -22,7 +22,6 @@ class GitHubActionsDispatcher:
     def trigger_upload_run(
         self,
         *,
-        profile: str = "",
         dry_run: bool = False,
         privacy: str = "",
         max_uploads: int = 0,
@@ -51,7 +50,6 @@ class GitHubActionsDispatcher:
                 json={
                     "ref": self._settings.github_branch,
                     "inputs": {
-                        "profile": profile.strip(),
                         "dry_run": "true" if dry_run else "false",
                         "privacy": privacy.strip(),
                         "max_uploads": str(max(0, int(max_uploads))),
@@ -68,4 +66,4 @@ class GitHubActionsDispatcher:
                 f"GitHub Actions Dispatch abgelehnt (HTTP {resp.status_code}). "
                 "Bitte Berechtigung `Actions: Read and write` prüfen."
             )
-        logger.info("GitHub Actions Workflow '%s' ausgelöst (profile='%s').", workflow, profile or "all")
+        logger.info("GitHub Actions Workflow '%s' ausgelöst.", workflow)

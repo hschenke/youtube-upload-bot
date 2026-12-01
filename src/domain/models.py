@@ -127,6 +127,8 @@ class DriveVideoFile:
     photos_media_id: str | None = None
     original_created_at: str | None = None
     trashed: bool = False
+    web_view_link: str | None = None
+    thumbnail_link: str | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,8 @@ class VideoQueueItem:
     generated_title: str | None = None
     generated_description: str | None = None
     generated_hashtags: tuple[str, ...] = ()
+    drive_web_url: str | None = None
+    thumbnail_b64: str | None = None
     drive_trashed: bool = False
     error_message: str | None = None
     uploaded_at: str | None = None

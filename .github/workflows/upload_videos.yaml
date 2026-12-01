@@ -2,15 +2,11 @@ name: Scheduled YouTube Video Upload
 
 on:
   schedule:
-    # Täglich um 16:25 UTC (ca. 17:25 MEZ / 18:25 MESZ, vermeidet volle Stunden wegen Cron-Jitter)
-    - cron: "25 16 * * *"
+    # Alle 30 Minuten bei :10 / :40 (vermeidet volle Stunden wegen Cron-Jitter);
+    # tatsächliche Tages-Uhrzeit kommt dynamisch aus den DB-Settings.
+    - cron: "10,40 * * * *"
   workflow_dispatch:
     inputs:
-      profile:
-        description: "Optionales Profil (leer = alle aktiven Profile)"
-        required: false
-        default: ""
-        type: string
       dry_run:
         description: "Nur simulieren ohne YouTube-Upload und Drive-Papierkorb"
         required: false
@@ -22,7 +18,7 @@ on:
         default: ""
         type: string
       max_uploads:
-        description: "Maximale Uploads pro Profil (0 = Profil-Standard)"
+        description: "Maximale Uploads in diesem Lauf (0 = Standard 1)"
         required: false
         default: "0"
         type: string
@@ -43,11 +39,6 @@ jobs:
       - name: Quellcode auschecken
         uses: actions/checkout@v4
 
-      - name: FFmpeg für exakte Video-Analyse installieren
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
-
       - name: Python 3.12 einrichten
         uses: actions/setup-python@v5
         with:
@@ -60,15 +51,31 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-worker.txt
 
-      - name: Geplanten Video-Upload ausführen
+      - name: Konfigurierten Tageszeitplan prüfen
+        id: schedule_check
+        if: github.event_name == 'schedule'
         env:
           PYTHONUNBUFFERED: "1"
-          INPUT_PROFILE: ${{ inputs.profile }}
+          TURSO_URL: ${{ secrets.TURSO_URL }}
+          TURSO_KEY: ${{ secrets.TURSO_KEY }}
+        run: |
+          python -m src.worker.cli_worker --check-due >> "$GITHUB_OUTPUT"
+
+      - name: FFmpeg für exakte Video-Analyse installieren
+        if: github.event_name != 'schedule' || steps.schedule_check.outputs.due == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Chronologischen Video-Upload ausführen
+        if: github.event_name != 'schedule' || steps.schedule_check.outputs.due == 'true'
+        env:
+          PYTHONUNBUFFERED: "1"
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_PRIVACY: ${{ inputs.privacy }}
           INPUT_MAX_UPLOADS: ${{ inputs.max_uploads }}
           INPUT_VIDEO_ID: ${{ inputs.video_id }}
-          # Ausschließlich echte Secrets (Non-Secrets wie GEMINI_MODEL, EMAIL_TO, Ordnername kommen aus der Datenbank)
+          # Ausschließlich echte Secrets (Non-Secrets kommen aus der Datenbank)
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           OAUTH_ENCRYPTION_KEY: ${{ secrets.OAUTH_ENCRYPTION_KEY }}
@@ -79,7 +86,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           ARGS="--trigger-source github_actions"
-          if [ -n "$INPUT_PROFILE" ]; then ARGS="$ARGS --profile $INPUT_PROFILE"; fi
+          if [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --respect-schedule"; fi
           if [ "$INPUT_DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ -n "$INPUT_PRIVACY" ]; then ARGS="$ARGS --privacy $INPUT_PRIVACY"; fi
           if [ -n "$INPUT_MAX_UPLOADS" ] && [ "$INPUT_MAX_UPLOADS" != "0" ]; then ARGS="$ARGS --max-uploads $INPUT_MAX_UPLOADS"; fi

@@ -1,4 +1,4 @@
-"""Zentrale Desktop- & Mobile-CSS-Styles (inkl. Streamlit-Topbar-Freiraum & Wizard-Stepper)."""
+"""Zentrale Desktop- & Mobile-CSS-Styles (inkl. Streamlit-Topbar-Freiraum & Thumbnails)."""
 
 from __future__ import annotations
 
@@ -19,34 +19,27 @@ _APP_CSS = """
         border-radius: 10px;
         padding: 10px 14px;
     }
-    .ytbot-stepper {
+    .ytbot-thumb-placeholder {
+        aspect-ratio: 16 / 10;
+        min-height: 76px;
         display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin: 0.35rem 0 1.15rem 0;
-    }
-    .ytbot-step,
-    .ytbot-step-active,
-    .ytbot-step-done {
-        flex: 1 1 140px;
-        text-align: center;
-        padding: 8px 10px;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.6rem;
         border-radius: 8px;
-        font-size: 0.86rem;
-        font-weight: 600;
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        background: rgba(255, 255, 255, 0.03);
-        color: #9CA3AF;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
     }
-    .ytbot-step-active {
-        border-color: #FF0033;
-        background: rgba(255, 0, 51, 0.16);
-        color: #FFFFFF;
-    }
-    .ytbot-step-done {
-        border-color: rgba(46, 160, 67, 0.5);
-        background: rgba(46, 160, 67, 0.12);
-        color: #8DDB90;
+    .ytbot-next-badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background: rgba(255, 0, 51, 0.18);
+        border: 1px solid rgba(255, 0, 51, 0.55);
+        color: #FF8FA3;
+        margin-bottom: 4px;
     }
     @media (max-width: 768px) {
         .block-container {
@@ -58,13 +51,6 @@ _APP_CSS = """
         a[data-testid="stBaseButton-primary"],
         a[data-testid="stBaseButton-secondary"] {
             min-height: 44px;
-        }
-        .ytbot-step,
-        .ytbot-step-active,
-        .ytbot-step-done {
-            flex: 1 1 45%;
-            font-size: 0.8rem;
-            padding: 7px 6px;
         }
     }
 </style>

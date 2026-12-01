@@ -107,6 +107,8 @@ def row_to_video_queue_item(row: Mapping[str, Any]) -> VideoQueueItem:
             str(row["generated_description"]) if row.get("generated_description") else None
         ),
         generated_hashtags=_parse_json_tuple(row.get("generated_hashtags_json")),
+        drive_web_url=str(row["drive_web_url"]) if row.get("drive_web_url") else None,
+        thumbnail_b64=str(row["thumbnail_b64"]) if row.get("thumbnail_b64") else None,
         drive_trashed=bool(int(row.get("drive_trashed", 0))),
         error_message=str(row["error_message"]) if row.get("error_message") else None,
         uploaded_at=str(row["uploaded_at"]) if row.get("uploaded_at") else None,

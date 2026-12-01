@@ -13,8 +13,10 @@ from dotenv import load_dotenv
 
 from src.config.constants import (
     CANDIDATE_MODELS,
+    DEFAULT_DAILY_UPLOAD_TIME,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_LOCAL_DB_PATH,
+    DEFAULT_SCHEDULE_TIMEZONE,
     DEFAULT_SETTINGS_YAML_PATH,
     DEFAULT_SMTP_PORT,
     DEFAULT_STAGING_FOLDER_NAME,
@@ -164,6 +166,10 @@ class AppSettings:
     github_branch: str = "main"
     github_workflow_file: str = "upload_videos.yaml"
     streamlit_app_url: str = ""
+    auto_upload_enabled: bool = True
+    daily_upload_time: str = DEFAULT_DAILY_UPLOAD_TIME
+    schedule_timezone: str = DEFAULT_SCHEDULE_TIMEZONE
+    last_auto_upload_date: str = ""
     default_profiles: tuple[UploadProfile, ...] = field(default_factory=tuple)
 
     @property
@@ -271,5 +277,21 @@ def load_app_settings(
             "GITHUB_WORKFLOW_FILE", secrets_map, "upload_videos.yaml"
         ),
         streamlit_app_url=_get_config_value("STREAMLIT_APP_URL", secrets_map),
+        auto_upload_enabled=_parse_bool(
+            _get_config_value("AUTO_UPLOAD_ENABLED", secrets_map)
+            or yaml_data.get("auto_upload_enabled"),
+            True,
+        ),
+        daily_upload_time=_get_config_value(
+            "DAILY_UPLOAD_TIME",
+            secrets_map,
+            str(yaml_data.get("daily_upload_time") or DEFAULT_DAILY_UPLOAD_TIME),
+        ),
+        schedule_timezone=_get_config_value(
+            "SCHEDULE_TIMEZONE",
+            secrets_map,
+            str(yaml_data.get("schedule_timezone") or DEFAULT_SCHEDULE_TIMEZONE),
+        ),
+        last_auto_upload_date=_get_config_value("LAST_AUTO_UPLOAD_DATE", secrets_map),
         default_profiles=_parse_default_profiles(yaml_data),
     )

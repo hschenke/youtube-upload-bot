@@ -17,10 +17,8 @@ from src.ui.state import (
 )
 from src.ui.styles import inject_global_styles
 from src.ui.views.history_view import render_history_view
-from src.ui.views.profiles_view import render_profiles_view
 from src.ui.views.queue_view import render_queue_view
 from src.ui.views.settings_view import render_settings_view
-from src.ui.views.wizard_view import render_upload_wizard_view
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _OAUTH_FLASH_KEY = "ytbot_oauth_flash"
@@ -109,13 +107,16 @@ def run_streamlit_app() -> None:
         next_view = str(st.session_state.pop(_OAUTH_NEXT_VIEW_KEY, "") or "").strip()
         default_view = next_view or str(st.query_params.get("view", "")).strip()
         pages = [
-            "🚀 Upload-Wizard",
             "🎬 Queue",
-            "🎛️ Profile",
             "📺 Historie",
             "⚙️ Settings",
         ]
-        default_idx = 3 if default_view == "history" else 0
+        if default_view == "history":
+            default_idx = 1
+        elif default_view == "settings":
+            default_idx = 2
+        else:
+            default_idx = 0
         selected_page = st.radio("Navigation", options=pages, index=default_idx)
 
         st.divider()
@@ -130,12 +131,8 @@ def run_streamlit_app() -> None:
             invalidate_app_cache()
             st.rerun()
 
-    if selected_page == "🚀 Upload-Wizard":
-        render_upload_wizard_view(settings, repository)
-    elif selected_page == "🎬 Queue":
+    if selected_page == "🎬 Queue":
         render_queue_view(settings, repository)
-    elif selected_page == "🎛️ Profile":
-        render_profiles_view(settings, repository)
     elif selected_page == "📺 Historie":
         render_history_view(repository)
     else:

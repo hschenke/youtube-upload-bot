@@ -143,6 +143,8 @@ def test_drive_staging_list_and_trash() -> None:
                             "mimeType": "video/mp4",
                             "size": "42000",
                             "createdTime": "2026-10-10T10:00:00Z",
+                            "webViewLink": "https://drive.google.com/file/d/drv_9/view",
+                            "thumbnailLink": "https://lh3.googleusercontent.com/thumb9",
                             "videoMediaMetadata": {"width": 1080, "height": 1920, "durationMillis": "15000"},
                             "appProperties": {"photos_media_id": "pho_9"},
                         }
@@ -160,6 +162,8 @@ def test_drive_staging_list_and_trash() -> None:
     assert len(videos) == 1
     assert videos[0].duration_seconds == 15.0
     assert videos[0].photos_media_id == "pho_9"
+    assert videos[0].web_view_link == "https://drive.google.com/file/d/drv_9/view"
+    assert videos[0].thumbnail_link == "https://lh3.googleusercontent.com/thumb9"
 
     drive.trash_file("drv_9")
     assert trashed_ids == ["drv_9"]

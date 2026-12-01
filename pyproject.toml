@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "youtube-upload-bot"
-version = "0.4.0"
+version = "0.5.0"
 description = "Autonomer YouTube-Upload-Bot mit Google Photos Picker Ingest, Google Drive Staging, Gemini Video-Analyse, Streamlit-Dashboard, Turso-Persistenz und GitHub Actions."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,6 +19,7 @@ dependencies = [
     "pyyaml>=6.0.2",
     "python-dotenv>=1.0.1",
     "streamlit>=1.40.0",
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]

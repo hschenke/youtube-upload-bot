@@ -1,4 +1,4 @@
-"""View 4: Hochgeladene YouTube-Videos und Protokoll der Bot-Läufe."""
+"""Ansicht für hochgeladene YouTube-Videos und Protokoll der Bot-Läufe."""
 
 from __future__ import annotations
 
@@ -7,7 +7,12 @@ import streamlit as st
 from src.domain.enums import VideoQueueStatus
 from src.security.sanitization import sanitize_display_url
 from src.storage.repository import SqlBotRepository
-from src.ui.formatters import format_duration, format_run_status_badge
+from src.ui.formatters import (
+    decode_thumbnail_bytes,
+    format_duration,
+    format_recorded_at,
+    format_run_status_badge,
+)
 
 
 def render_history_view(repository: SqlBotRepository) -> None:
@@ -21,14 +26,26 @@ def render_history_view(repository: SqlBotRepository) -> None:
         else:
             for item in uploaded:
                 title = item.generated_title or item.title_override or item.filename
-                cols = st.columns([3.0, 1.1, 1.2, 1.1], vertical_alignment="center")
-                cols[0].markdown(
-                    f"**{title}**  \n`{item.filename}` • Profil: `{item.matched_profile or '-'}`"
+                col_thumb, col_info, col_meta, col_link = st.columns(
+                    [0.7, 2.7, 1.3, 1.1],
+                    vertical_alignment="center",
                 )
-                cols[1].caption(f"Länge: {format_duration(item.duration_seconds)}")
-                cols[2].caption("🗑️ Drive gelöscht" if item.drive_trashed else "📁 Noch in Drive")
+                with col_thumb:
+                    thumb_bytes = decode_thumbnail_bytes(item.thumbnail_b64)
+                    if thumb_bytes:
+                        st.image(thumb_bytes, use_container_width=True)
+                    else:
+                        st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
+
+                kind_badge = "📱 Short" if item.matched_profile == "shorts" else "🖥️ Video"
+                col_info.markdown(
+                    f"**{title}**  \n`{item.filename}` • {kind_badge} • "
+                    f"Aufnahme: {format_recorded_at(item.recorded_at)}"
+                )
+                trash_label = "🗑️ Drive bereinigt" if item.drive_trashed else "📁 Noch in Drive"
+                col_meta.caption(f"Länge: {format_duration(item.duration_seconds)}  \n{trash_label}")
                 if item.youtube_url:
-                    cols[3].link_button(
+                    col_link.link_button(
                         "▶️ YouTube",
                         sanitize_display_url(item.youtube_url),
                         use_container_width=True,
@@ -46,7 +63,7 @@ def render_history_view(repository: SqlBotRepository) -> None:
                 "Zeitpunkt": r.started_at,
                 "Status": format_run_status_badge(r.status),
                 "Quelle": r.trigger_source.value,
-                "Profil": r.profile_name,
+                "Modus": r.profile_name,
                 "Dry-Run": "Ja" if r.dry_run else "Nein",
                 "Gescannt": r.scanned_count,
                 "Passend": r.eligible_count,

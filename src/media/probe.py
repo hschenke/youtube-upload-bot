@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from src.config.constants import FFPROBE_TIMEOUT_SECONDS, HASH_CHUNK_SIZE_BYTES
+from src.config.constants import (
+    FFMPEG_THUMBNAIL_TIMEOUT_SECONDS,
+    FFPROBE_TIMEOUT_SECONDS,
+    HASH_CHUNK_SIZE_BYTES,
+    MAX_THUMBNAIL_BYTES,
+    THUMBNAIL_MAX_WIDTH,
+)
 from src.domain.exceptions import MediaProbeError
 from src.domain.models import MediaProbeResult
 
@@ -157,3 +164,52 @@ def probe_video_file(video_path: Path) -> MediaProbeResult:
         raise MediaProbeError("ffprobe lieferte ungültiges JSON.") from exc
 
     return parse_ffprobe_payload(payload, file_size_bytes=video_path.stat().st_size)
+
+
+def extract_video_thumbnail_b64(video_path: Path) -> str | None:
+    """Extrahiert ein kompaktes JPEG-Vorschaubild (<=256 KB) sicher per `ffmpeg`."""
+    if not video_path.exists():
+        return None
+
+    for seek_time in ("00:00:01", "00:00:00"):
+        cmd = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            seek_time,
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={THUMBNAIL_MAX_WIDTH}:-2",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "mjpeg",
+            "-q:v",
+            "6",
+            "pipe:1",
+        ]
+        try:
+            completed = subprocess.run(  # noqa: S603
+                cmd,
+                shell=False,
+                capture_output=True,
+                timeout=FFMPEG_THUMBNAIL_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+
+        raw = completed.stdout
+        if (
+            completed.returncode == 0
+            and raw
+            and len(raw) <= MAX_THUMBNAIL_BYTES
+            and raw.startswith(b"\xff\xd8")
+        ):
+            return base64.b64encode(raw).decode("ascii")
+
+    return None

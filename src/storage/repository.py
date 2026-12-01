@@ -8,7 +8,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from src.config.constants import DEFAULT_QUERY_LIMIT, OAUTH_STATE_TTL_SECONDS
+from src.config.constants import (
+    DEFAULT_QUERY_LIMIT,
+    DRIVE_WEB_URL_TEMPLATE,
+    OAUTH_STATE_TTL_SECONDS,
+)
 from src.config.settings import AppSettings
 from src.domain.enums import VideoQueueStatus
 from src.domain.exceptions import StorageError
@@ -31,6 +35,7 @@ from src.storage.row_mappers import (
 from src.storage.schema import SCHEMA_STATEMENTS
 from src.storage.sqlite_executor import SqliteExecutor
 from src.storage.turso_executor import TursoExecutor
+from src.worker.schedule import normalize_daily_time
 
 
 def utc_now_iso() -> str:
@@ -61,6 +66,19 @@ class SqlBotRepository:
     def _ensure_schema(self) -> None:
         statements = [(stmt, ()) for stmt in SCHEMA_STATEMENTS]
         self._executor.execute_batch(statements)
+        self._migrate_video_queue_columns()
+
+    def _migrate_video_queue_columns(self) -> None:
+        """Fügt neue Spalten idempotent in bestehende SQLite/Turso-Tabellen ein."""
+        res = self._executor.execute("PRAGMA table_info(video_queue)")
+        existing_cols = {str(row.get("name") or "").strip().lower() for row in res.rows}
+        migrations: list[tuple[str, tuple[object, ...]]] = []
+        if "drive_web_url" not in existing_cols:
+            migrations.append(("ALTER TABLE video_queue ADD COLUMN drive_web_url TEXT", ()))
+        if "thumbnail_b64" not in existing_cols:
+            migrations.append(("ALTER TABLE video_queue ADD COLUMN thumbnail_b64 TEXT", ()))
+        if migrations:
+            self._executor.execute_batch(migrations)
 
     def close(self) -> None:
         self._executor.close()
@@ -213,6 +231,7 @@ class SqlBotRepository:
         duration_seconds: float | None = None,
         fps: float | None = None,
         content_sha256: str | None = None,
+        thumbnail_b64: str | None = None,
     ) -> VideoQueueItem:
         """Synchronisiert eine Drive-Staging-Datei idempotent in `video_queue`."""
         now = utc_now_iso()
@@ -224,6 +243,10 @@ class SqlBotRepository:
         )
         orientation = infer_orientation(eff_width, eff_height)
         recorded_at = drive_file.original_created_at or drive_file.created_time
+        drive_web_url = (
+            drive_file.web_view_link
+            or DRIVE_WEB_URL_TEMPLATE.format(file_id=drive_file.drive_file_id)
+        )
 
         if existing is None:
             new_id = f"vid_{secrets.token_hex(8)}"
@@ -232,8 +255,9 @@ class SqlBotRepository:
                 INSERT INTO video_queue (
                     id, drive_file_id, filename, mime_type, photos_media_id, content_sha256,
                     size_bytes, width, height, duration_seconds, fps, orientation,
-                    recorded_at, imported_at, status, drive_trashed, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    recorded_at, imported_at, status, drive_web_url, thumbnail_b64,
+                    drive_trashed, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -251,6 +275,8 @@ class SqlBotRepository:
                     recorded_at,
                     now,
                     VideoQueueStatus.QUEUED.value,
+                    drive_web_url,
+                    thumbnail_b64,
                     1 if drive_file.trashed else 0,
                     now,
                 ),
@@ -260,8 +286,13 @@ class SqlBotRepository:
                 raise RuntimeError("Video konnte nach Insert nicht gelesen werden.")
             return created
 
+        recorded_expr = (
+            "COALESCE(?, recorded_at)"
+            if drive_file.original_created_at
+            else "COALESCE(recorded_at, ?)"
+        )
         self._executor.execute(
-            """
+            f"""
             UPDATE video_queue SET
                 filename = ?,
                 mime_type = ?,
@@ -273,11 +304,13 @@ class SqlBotRepository:
                 duration_seconds = COALESCE(?, duration_seconds),
                 fps = COALESCE(?, fps),
                 orientation = COALESCE(?, orientation),
-                recorded_at = COALESCE(recorded_at, ?),
+                recorded_at = {recorded_expr},
+                drive_web_url = COALESCE(?, drive_web_url),
+                thumbnail_b64 = COALESCE(?, thumbnail_b64),
                 drive_trashed = ?,
                 updated_at = ?
             WHERE id = ?
-            """,
+            """,  # noqa: S608
             (
                 drive_file.filename,
                 drive_file.mime_type,
@@ -291,6 +324,8 @@ class SqlBotRepository:
                 fps,
                 orientation,
                 recorded_at,
+                drive_web_url,
+                thumbnail_b64,
                 1 if drive_file.trashed else 0,
                 now,
                 existing.id,
@@ -311,6 +346,7 @@ class SqlBotRepository:
         fps: float | None,
         content_sha256: str,
         recorded_at: str | None = None,
+        thumbnail_b64: str | None = None,
     ) -> None:
         orientation = infer_orientation(width, height)
         self._executor.execute(
@@ -323,6 +359,7 @@ class SqlBotRepository:
                 orientation = ?,
                 content_sha256 = ?,
                 recorded_at = COALESCE(recorded_at, ?),
+                thumbnail_b64 = COALESCE(?, thumbnail_b64),
                 updated_at = ?
             WHERE id = ?
             """,
@@ -334,10 +371,24 @@ class SqlBotRepository:
                 orientation,
                 content_sha256,
                 recorded_at,
+                thumbnail_b64,
                 utc_now_iso(),
                 video_id,
             ),
         )
+
+    def list_queued_chronological(self, limit: int = DEFAULT_QUERY_LIMIT) -> list[VideoQueueItem]:
+        """Liefert wartende Videos streng chronologisch nach Aufnahmedatum (ältestes zuerst)."""
+        res = self._executor.execute(
+            """
+            SELECT * FROM video_queue
+            WHERE status = ?
+            ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+            LIMIT ?
+            """,
+            (VideoQueueStatus.QUEUED.value, int(limit)),
+        )
+        return [row_to_video_queue_item(row) for row in res.rows]
 
     def list_videos(
         self,
@@ -612,6 +663,16 @@ class SqlBotRepository:
             github_branch=_pick_str("github_branch", base.github_branch) or base.github_branch,
             github_workflow_file=_pick_str("github_workflow_file", base.github_workflow_file)
             or base.github_workflow_file,
+            auto_upload_enabled=_pick_bool("auto_upload_enabled", base.auto_upload_enabled),
+            daily_upload_time=normalize_daily_time(
+                _pick_str("daily_upload_time", base.daily_upload_time),
+                base.daily_upload_time,
+            ),
+            schedule_timezone=_pick_str("schedule_timezone", base.schedule_timezone)
+            or base.schedule_timezone,
+            last_auto_upload_date=_pick_str(
+                "last_auto_upload_date", base.last_auto_upload_date
+            ),
         )
 
     def save_runtime_settings(self, updates: Mapping[str, str]) -> None:

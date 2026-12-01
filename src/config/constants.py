@@ -16,6 +16,7 @@ YOUTUBE_CHANNELS_API_URI = "https://www.googleapis.com/youtube/v3/channels"
 PHOTOS_PICKER_API_BASE = "https://photospicker.googleapis.com/v1"
 YOUTUBE_WATCH_URL_TEMPLATE = "https://www.youtube.com/watch?v={video_id}"
 YOUTUBE_SHORTS_URL_TEMPLATE = "https://youtube.com/shorts/{video_id}"
+DRIVE_WEB_URL_TEMPLATE = "https://drive.google.com/file/d/{file_id}/view"
 
 GOOGLE_REQUIRED_SCOPES: tuple[str, ...] = (
     "https://www.googleapis.com/auth/photospicker.mediaitems.readonly",
@@ -57,6 +58,9 @@ RETRY_BACKOFF_BASE_SECONDS = 1.5
 
 # --- FFprobe & Medienanalyse ---
 FFPROBE_TIMEOUT_SECONDS = 30
+FFMPEG_THUMBNAIL_TIMEOUT_SECONDS = 20
+THUMBNAIL_MAX_WIDTH = 240
+MAX_THUMBNAIL_BYTES = 256 * 1024
 SQUARE_ASPECT_TOLERANCE = 0.05
 DEFAULT_PICKER_MAX_ITEMS = 50
 DEFAULT_SHORTS_MIN_DURATION = 3.0
@@ -94,3 +98,13 @@ DEFAULT_SMTP_PORT = 587
 
 # --- Authentifizierung & OAuth ---
 OAUTH_STATE_TTL_SECONDS = 3600
+
+# --- Täglicher Auto-Upload Zeitplan ---
+DEFAULT_DAILY_UPLOAD_TIME = "18:00"
+DEFAULT_SCHEDULE_TIMEZONE = "Europe/Berlin"
+SUPPORTED_SCHEDULE_TIMEZONES: tuple[str, ...] = (
+    "Europe/Berlin",
+    "Europe/Vienna",
+    "Europe/Zurich",
+    "UTC",
+)

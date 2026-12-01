@@ -1,0 +1,83 @@
+"""Zeitplan-Logik für den täglichen automatischen Video-Upload."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from src.config.constants import DEFAULT_DAILY_UPLOAD_TIME, DEFAULT_SCHEDULE_TIMEZONE
+from src.config.settings import AppSettings
+
+_DAILY_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def normalize_daily_time(raw: str, default: str = DEFAULT_DAILY_UPLOAD_TIME) -> str:
+    """Normalisiert eine Uhrzeit (`H:MM` / `HH:MM`) oder liefert `default`."""
+    cleaned = (raw or "").strip()
+    match = _DAILY_TIME_RE.match(cleaned)
+    if match is None:
+        return default
+    hour = int(match.group(1))
+    minute = int(match.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return default
+    return f"{hour:02d}:{minute:02d}"
+
+
+def resolve_schedule_timezone(tz_name: str) -> tuple[ZoneInfo, str]:
+    """Löst eine IANA-Zeitzone sicher mit Fallback auf Standard-Zeitzone/UTC auf."""
+    candidates = (
+        (tz_name or "").strip(),
+        DEFAULT_SCHEDULE_TIMEZONE,
+        "UTC",
+    )
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            return ZoneInfo(candidate), candidate
+        except ZoneInfoNotFoundError:
+            continue
+    raise ZoneInfoNotFoundError("Keine gültige Zeitzone (inkl. UTC) verfügbar.")
+
+
+def get_local_today_str(settings: AppSettings, now_utc: datetime | None = None) -> str:
+    """Liefert das heutige Datum (`YYYY-MM-DD`) in der konfigurierten Zeitzone."""
+    current = now_utc or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    tz_obj, _ = resolve_schedule_timezone(settings.schedule_timezone)
+    return current.astimezone(tz_obj).date().isoformat()
+
+
+def is_daily_upload_due(
+    settings: AppSettings,
+    now_utc: datetime | None = None,
+) -> tuple[bool, str, str]:
+    """Prüft, ob der tägliche automatische Upload heute fällig ist."""
+    current = now_utc or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+
+    tz_obj, tz_label = resolve_schedule_timezone(settings.schedule_timezone)
+    now_local = current.astimezone(tz_obj)
+    today_local = now_local.date().isoformat()
+
+    if not settings.auto_upload_enabled:
+        return False, today_local, "Automatischer Upload ist deaktiviert."
+
+    if settings.last_auto_upload_date.strip() == today_local:
+        return False, today_local, f"Heute ({today_local}) bereits ausgeführt."
+
+    target_str = normalize_daily_time(settings.daily_upload_time)
+    target_hour, target_minute = (int(part) for part in target_str.split(":"))
+
+    if (now_local.hour, now_local.minute) < (target_hour, target_minute):
+        return (
+            False,
+            today_local,
+            f"Noch nicht fällig ({now_local:%H:%M} < {target_str} {tz_label}).",
+        )
+
+    return True, today_local, f"Fällig ({now_local:%H:%M} >= {target_str} {tz_label})."
