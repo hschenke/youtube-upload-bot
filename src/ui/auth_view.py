@@ -1,4 +1,4 @@
-"""Reines Google-OAuth-Login-Gate für die Streamlit Web-App (ohne App-Passwort)."""
+"""Minimalistisches Google-OAuth-Login-Gate mit Auto-Refresh gegen abgelaufene Links."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _LOGIN_AUTH_URL_TS_KEY = "ytbot_login_auth_url_ts"
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
+_LOGIN_LINK_REFRESH_SECONDS = 600
 
 
 def clear_google_login_session() -> None:
@@ -53,27 +54,34 @@ def enforce_google_authentication(
         redirect_uri = settings.streamlit_app_url.strip() or _DEFAULT_LOCAL_REDIRECT
         next_view = str(st.query_params.get("view") or "").strip()
 
-        now_ts = time.monotonic()
-        cached_url = str(st.session_state.get(_LOGIN_AUTH_URL_KEY) or "")
-        cached_ts = float(st.session_state.get(_LOGIN_AUTH_URL_TS_KEY) or 0.0)
-        if not cached_url.startswith("https://accounts.google.com/") or (now_ts - cached_ts) > 300:
-            try:
-                cached_url = GoogleWebOAuthFlow(settings).build_stateless_authorization_url(
-                    redirect_uri=redirect_uri,
-                    next_view=next_view,
-                )
-                st.session_state[_LOGIN_AUTH_URL_KEY] = cached_url
-                st.session_state[_LOGIN_AUTH_URL_TS_KEY] = now_ts
-            except GoogleAuthError as exc:
-                st.error(f"Google-Login konnte nicht vorbereitet werden: {exc}")
-                st.stop()
+        @st.fragment(run_every=_LOGIN_LINK_REFRESH_SECONDS)
+        def _render_fresh_login_button() -> None:
+            now_ts = time.monotonic()
+            cached_url = str(st.session_state.get(_LOGIN_AUTH_URL_KEY) or "")
+            cached_ts = float(st.session_state.get(_LOGIN_AUTH_URL_TS_KEY) or 0.0)
+            if (
+                not cached_url.startswith("https://accounts.google.com/")
+                or (now_ts - cached_ts) >= _LOGIN_LINK_REFRESH_SECONDS
+            ):
+                try:
+                    cached_url = GoogleWebOAuthFlow(settings).build_stateless_authorization_url(
+                        redirect_uri=redirect_uri,
+                        next_view=next_view,
+                    )
+                    st.session_state[_LOGIN_AUTH_URL_KEY] = cached_url
+                    st.session_state[_LOGIN_AUTH_URL_TS_KEY] = now_ts
+                except GoogleAuthError as exc:
+                    st.error(f"Google-Login konnte nicht vorbereitet werden: {exc}")
+                    st.stop()
 
-        st.link_button(
-            "🔐 Mit Google anmelden",
-            cached_url,
-            type="primary",
-            use_container_width=True,
-        )
+            st.link_button(
+                "🔐 Mit Google anmelden",
+                cached_url,
+                type="primary",
+                use_container_width=True,
+            )
+
+        _render_fresh_login_button()
 
     st.stop()
     raise RuntimeError("Unreachable after st.stop()")

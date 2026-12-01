@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import pytest
+from src.security.google_oauth import clear_credentials_cache
 
 
 @pytest.fixture(autouse=True)
 def _isolate_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    clear_credentials_cache()
     monkeypatch.setattr("src.config.settings._read_streamlit_secrets", dict)
     for var in (
         "TURSO_URL",

@@ -1,16 +1,16 @@
-"""Import- & Smoke-Tests für CLI, Formatter und Streamlit-UI-Module."""
+"""Import- & Smoke-Tests für CLI, Formatter, Cache-State und Streamlit-UI-Module."""
 
 from __future__ import annotations
 
 from src.domain.enums import RunStatus, VideoQueueStatus
 from src.ui import app as ui_app
-from src.ui import auth_view, formatters, styles
+from src.ui import auth_view, formatters, state, styles
 from src.ui.views import (
     history_view,
-    picker_import_view,
     profiles_view,
     queue_view,
     settings_view,
+    wizard_view,
 )
 from src.worker.cli_worker import build_arg_parser
 
@@ -26,8 +26,9 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(ui_app.run_streamlit_app)
     assert callable(auth_view.enforce_google_authentication)
     assert callable(auth_view.clear_google_login_session)
+    assert callable(state.invalidate_app_cache)
     assert callable(styles.inject_global_styles)
-    assert callable(picker_import_view.render_picker_import_view)
+    assert callable(wizard_view.render_upload_wizard_view)
     assert callable(queue_view.render_queue_view)
     assert callable(profiles_view.render_profiles_view)
     assert callable(history_view.render_history_view)

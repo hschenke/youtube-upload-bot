@@ -8,6 +8,7 @@ from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
 from src.security.google_oauth import GoogleWebOAuthFlow
 from src.storage.repository import SqlBotRepository
+from src.ui.state import invalidate_app_cache
 
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 
@@ -34,6 +35,7 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
                     use_container_width=True,
                 ):
                     repository.set_active_google_account(acc.account_id)
+                    invalidate_app_cache()
                     st.rerun()
                 if col_remove.button(
                     "Trennen",
@@ -41,6 +43,7 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
                     use_container_width=True,
                 ):
                     GoogleWebOAuthFlow(settings).disconnect_account(acc, repository)
+                    invalidate_app_cache()
                     st.success(f"Konto '{acc.email}' getrennt.")
                     st.rerun()
 
@@ -134,6 +137,7 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
                         "github_workflow_file": github_workflow.strip() or "upload_videos.yaml",
                     }
                 )
+                invalidate_app_cache()
                 st.success("Einstellungen gespeichert.")
                 st.rerun()
 

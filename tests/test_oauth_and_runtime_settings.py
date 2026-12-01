@@ -11,7 +11,11 @@ import requests
 from src.config.settings import load_app_settings
 from src.domain.exceptions import GoogleAuthError
 from src.security.crypto import decrypt_secret, encrypt_secret, generate_encryption_key
-from src.security.google_oauth import GoogleOAuthCredentialProvider, GoogleWebOAuthFlow
+from src.security.google_oauth import (
+    GoogleOAuthCredentialProvider,
+    GoogleWebOAuthFlow,
+    clear_credentials_cache,
+)
 from src.storage.repository import create_repository
 
 
@@ -209,3 +213,46 @@ def test_google_oauth_allowlist_blocks_unauthorized_email(
         assert repo.list_google_accounts() == []
     finally:
         repo.close()
+
+
+def test_google_credentials_in_memory_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_credentials_cache()
+    settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    from dataclasses import replace
+
+    cfg = replace(
+        settings,
+        google_client_id="cid",
+        google_client_secret="csec",
+        google_refresh_token="1//ref_tok",
+    )
+
+    refresh_calls = 0
+
+    def fake_refresh(self_cred: object, req: object) -> None:
+        nonlocal refresh_calls
+        refresh_calls += 1
+        self_cred.token = f"access_{refresh_calls}"  # type: ignore[attr-defined]
+
+    monkeypatch.setattr("google.oauth2.credentials.Credentials.refresh", fake_refresh)
+    monkeypatch.setattr(
+        "google.oauth2.credentials.Credentials.valid",
+        property(lambda self_cred: bool(self_cred.token)),
+    )
+    monkeypatch.setattr(
+        "google.oauth2.credentials.Credentials.expired",
+        property(lambda self_cred: False),
+    )
+
+    provider = GoogleOAuthCredentialProvider(cfg)
+    c1 = provider.get_credentials()
+    c2 = provider.get_credentials()
+    assert c1.token == "access_1"
+    assert c2.token == "access_1"
+    assert refresh_calls == 1
+
+    c3 = provider.get_credentials(force_refresh=True)
+    assert c3.token == "access_2"
+    assert refresh_calls == 2

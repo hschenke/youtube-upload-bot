@@ -54,6 +54,7 @@ class ImportSummary:
     skipped_duplicates: int
     failed_count: int
     imported_filenames: tuple[str, ...] = ()
+    imported_video_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -131,6 +132,7 @@ class UploadPipelineService:
         skipped = 0
         failed = 0
         imported_names: list[str] = []
+        imported_ids: list[str] = []
 
         for idx, item in enumerate(items, start=1):
             if progress_callback is not None:
@@ -155,7 +157,7 @@ class UploadPipelineService:
                         original_created_at=item.create_time
                         or (probe_res.creation_time if probe_res else None),
                     )
-                    self._repo.upsert_staged_video(
+                    staged = self._repo.upsert_staged_video(
                         drive_file,
                         width=probe_res.display_width if probe_res else item.width,
                         height=probe_res.display_height if probe_res else item.height,
@@ -165,12 +167,176 @@ class UploadPipelineService:
                     )
                     imported += 1
                     imported_names.append(item.filename)
+                    imported_ids.append(staged.id)
             except Exception as exc:
                 failed += 1
                 logger.exception("Import von Picker-Video '%s' fehlgeschlagen: %s", item.filename, exc)
 
         self._picker.delete_session(session_id)
-        return ImportSummary(total, imported, skipped, failed, tuple(imported_names))
+        return ImportSummary(
+            total,
+            imported,
+            skipped,
+            failed,
+            tuple(imported_names),
+            tuple(imported_ids),
+        )
+
+    def generate_metadata_preview(
+        self,
+        video_id: str,
+        profile_name: str,
+    ) -> GeneratedVideoMetadata:
+        """Lädt ein gestagtes Video temporär, prüft mit ffprobe und generiert KI-Metadaten."""
+        video = self._repo.get_video_by_id(video_id)
+        if video is None:
+            raise BotError(f"Video '{video_id}' nicht in der Queue gefunden.")
+        profile = self._repo.get_profile(profile_name)
+        if profile is None:
+            raise BotError(f"Upload-Profil '{profile_name}' nicht gefunden.")
+
+        with tempfile.TemporaryDirectory(prefix="ytbot_preview_") as tmp_dir:
+            local_path = self._drive.download_video_to_path(
+                video.drive_file_id,
+                video.filename,
+                Path(tmp_dir),
+            )
+            sha256_hex = compute_file_sha256(local_path)
+            probe_res = self._try_probe(local_path)
+            if probe_res is not None:
+                self._repo.update_probe_metadata(
+                    video.id,
+                    width=probe_res.display_width,
+                    height=probe_res.display_height,
+                    duration_seconds=probe_res.duration_seconds,
+                    fps=probe_res.fps,
+                    content_sha256=sha256_hex,
+                    recorded_at=probe_res.creation_time,
+                )
+            refreshed = self._repo.get_video_by_id(video.id) or video
+            return self._generate_metadata(local_path, refreshed, profile)
+
+    def upload_single_staged_video(
+        self,
+        video_id: str,
+        *,
+        profile_name: str,
+        title: str,
+        description: str,
+        hashtags: Sequence[str],
+        privacy_status: PrivacyStatus,
+    ) -> UploadResult:
+        """Lädt ein einzelnes Wizard-Video direkt nach YouTube hoch und räumt Drive auf."""
+        video = self._repo.get_video_by_id(video_id)
+        if video is None:
+            raise BotError(f"Video '{video_id}' nicht in der Queue gefunden.")
+        profile = self._repo.get_profile(profile_name)
+        if profile is None:
+            raise BotError(f"Upload-Profil '{profile_name}' nicht gefunden.")
+
+        if video.status in {VideoQueueStatus.FAILED, VideoQueueStatus.SKIPPED}:
+            self._repo.update_video_status(video.id, VideoQueueStatus.QUEUED, error_message=None)
+
+        if not self._repo.claim_video_for_upload(video.id, profile.name):
+            raise BotError(f"Video '{video.filename}' ist aktuell nicht zum Upload freigegeben.")
+
+        run_id = f"run_{secrets.token_hex(6)}"
+        started_at = utc_now_iso()
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="ytbot_wizard_") as tmp_dir:
+                local_path = self._drive.download_video_to_path(
+                    video.drive_file_id,
+                    video.filename,
+                    Path(tmp_dir),
+                )
+                sha256_hex = compute_file_sha256(local_path)
+                probe_res = self._try_probe(local_path)
+                if probe_res is not None:
+                    self._repo.update_probe_metadata(
+                        video.id,
+                        width=probe_res.display_width,
+                        height=probe_res.display_height,
+                        duration_seconds=probe_res.duration_seconds,
+                        fps=probe_res.fps,
+                        content_sha256=sha256_hex,
+                        recorded_at=probe_res.creation_time,
+                    )
+                refreshed = self._repo.get_video_by_id(video.id) or video
+
+                if self._repo.is_already_uploaded(
+                    drive_file_id=refreshed.drive_file_id,
+                    photos_media_id=refreshed.photos_media_id,
+                    content_sha256=sha256_hex,
+                ):
+                    self._repo.update_video_status(
+                        refreshed.id,
+                        VideoQueueStatus.SKIPPED,
+                        error_message="Duplikat: identischer Video-Hash bereits hochgeladen.",
+                    )
+                    raise BotError("Dieses Video wurde bereits hochgeladen (Duplikatschutz).")
+
+                raw_meta = GeneratedVideoMetadata(
+                    title=title,
+                    description=description,
+                    hashtags=list(hashtags),
+                    tags=list(profile.default_tags),
+                )
+                final_meta = compose_final_metadata(
+                    raw_meta,
+                    profile,
+                    VideoQueueItem(
+                        id=refreshed.id,
+                        drive_file_id=refreshed.drive_file_id,
+                        filename=refreshed.filename,
+                    ),
+                )
+                is_short = profile.orientation == VideoOrientation.PORTRAIT
+                upload_res = self._youtube.upload_video(
+                    local_path,
+                    metadata=final_meta,
+                    privacy_status=privacy_status,
+                    category_id=profile.category_id,
+                    made_for_kids=profile.made_for_kids,
+                    is_short=is_short,
+                )
+                drive_trashed = self._trash_drive_copy_safely(refreshed.drive_file_id)
+                self._repo.mark_video_uploaded(
+                    refreshed.id,
+                    profile_name=profile.name,
+                    youtube_video_id=upload_res.video_id,
+                    youtube_url=upload_res.youtube_url,
+                    generated_title=upload_res.title,
+                    generated_description=upload_res.description,
+                    generated_hashtags=final_meta.hashtags,
+                    drive_trashed=drive_trashed,
+                )
+                self._repo.record_upload_run(
+                    UploadRunRecord(
+                        run_id=run_id,
+                        started_at=started_at,
+                        finished_at=utc_now_iso(),
+                        trigger_source=TriggerSource.STREAMLIT,
+                        profile_name=profile.name,
+                        dry_run=False,
+                        status=RunStatus.SUCCESS,
+                        scanned_count=1,
+                        eligible_count=1,
+                        uploaded_count=1,
+                        uploaded_video_ids=(upload_res.video_id,),
+                        summary_message=f"Wizard-Upload erfolgreich: {upload_res.title}",
+                    )
+                )
+                self._notify_single_upload(upload_res, profile_name=profile.name)
+                return upload_res
+        except Exception as exc:
+            if not isinstance(exc, BotError) or "Duplikatschutz" not in str(exc):
+                self._repo.update_video_status(
+                    video.id,
+                    VideoQueueStatus.FAILED,
+                    error_message=str(exc)[:400],
+                )
+            raise
 
     def sync_drive_queue(self) -> tuple[int, int]:
         """Synchronisiert alle Videos aus dem Drive-Staging-Ordner in die Queue-Tabelle."""

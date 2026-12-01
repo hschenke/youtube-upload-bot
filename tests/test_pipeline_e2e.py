@@ -200,5 +200,25 @@ def test_full_pipeline_ingest_dry_run_live_upload_and_empty_queue(tmp_path: Path
         empty_run = service.run_scheduled_upload(profile_name="shorts", dry_run=False)
         assert empty_run.status == RunStatus.EMPTY
         assert notifier.empty_calls == 1
+
+        # 5. Wizard-Preview & Einzel-Upload auf Landscape-Video
+        landscape_item = repo.list_videos(status=VideoQueueStatus.QUEUED)[0]
+        preview = service.generate_metadata_preview(landscape_item.id, "landscape")
+        assert "landscape_clip.mp4" in preview.title
+
+        wiz_res = service.upload_single_staged_video(
+            landscape_item.id,
+            profile_name="landscape",
+            title="Custom Wizard Title",
+            description="Wizard description",
+            hashtags=["#Landscape"],
+            privacy_status=PrivacyStatus.UNLISTED,
+        )
+        assert wiz_res.video_id == "yt_2"
+        assert wiz_res.privacy_status == PrivacyStatus.UNLISTED
+        done_item = repo.get_video_by_id(landscape_item.id)
+        assert done_item is not None
+        assert done_item.status == VideoQueueStatus.UPLOADED
+        assert done_item.drive_trashed is True
     finally:
         repo.close()

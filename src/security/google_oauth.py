@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import secrets
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlencode, urlparse
@@ -36,6 +37,14 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _OAUTH_STATE_PURPOSE = b"google_oauth_state_v1"
+_CREDENTIALS_CACHE: dict[str, Credentials] = {}
+_CACHE_LOCK = threading.Lock()
+
+
+def clear_credentials_cache() -> None:
+    """Leert den In-Memory-Cache für Google Access Tokens."""
+    with _CACHE_LOCK:
+        _CREDENTIALS_CACHE.clear()
 
 
 def validate_oauth_redirect_uri(raw_uri: str) -> str:
@@ -252,6 +261,7 @@ class GoogleWebOAuthFlow:
                 )
             except Exception as exc:
                 logger.warning("Token-Revoke bei Google übersprungen (%s).", type(exc).__name__)
+        clear_credentials_cache()
         repository.delete_google_account(account.account_id)
 
     def _exchange_code(
@@ -361,7 +371,7 @@ class GoogleOAuthCredentialProvider:
         )
 
     def get_credentials(self, force_refresh: bool = False) -> Credentials:
-        """Liefert gültige, bei Bedarf frisch aktualisierte Google-OAuth-Credentials."""
+        """Liefert gültige Credentials mit schnellem In-Memory-Access-Token-Cache."""
         if not self._settings.has_google_client_configured:
             raise GoogleAuthError(
                 "Google OAuth Client ist unvollständig konfiguriert "
@@ -369,6 +379,16 @@ class GoogleOAuthCredentialProvider:
             )
 
         refresh_token = self._resolve_refresh_token()
+        cache_key = hashlib.sha256(
+            f"{self._settings.google_client_id}:{refresh_token}".encode()
+        ).hexdigest()
+
+        if not force_refresh:
+            with _CACHE_LOCK:
+                cached = _CREDENTIALS_CACHE.get(cache_key)
+                if cached is not None and cached.token and cached.valid and not cached.expired:
+                    return cached
+
         credentials = Credentials(
             token=None,
             refresh_token=refresh_token,
@@ -376,18 +396,22 @@ class GoogleOAuthCredentialProvider:
             client_id=self._settings.google_client_id,
             client_secret=self._settings.google_client_secret,
         )
-        if force_refresh or not credentials.valid or not credentials.token:
-            try:
-                credentials.refresh(Request())
-            except RefreshError as exc:
-                logger.error("Google OAuth Token-Refresh fehlgeschlagen.")
-                raise GoogleAuthError(
-                    "Google OAuth Refresh Token ungültig oder widerrufen. "
-                    "Bitte das Google-Konto im Dashboard erneut verbinden."
-                ) from exc
-            except Exception as exc:
-                logger.error("Unerwarteter Fehler beim Google OAuth Refresh: %s", type(exc).__name__)
-                raise GoogleAuthError("Netzwerk- oder Konfigurationsfehler bei Google OAuth.") from exc
+        try:
+            credentials.refresh(Request())
+        except RefreshError as exc:
+            with _CACHE_LOCK:
+                _CREDENTIALS_CACHE.pop(cache_key, None)
+            logger.error("Google OAuth Token-Refresh fehlgeschlagen.")
+            raise GoogleAuthError(
+                "Google OAuth Refresh Token ungültig oder widerrufen. "
+                "Bitte das Google-Konto im Dashboard erneut verbinden."
+            ) from exc
+        except Exception as exc:
+            logger.error("Unerwarteter Fehler beim Google OAuth Refresh: %s", type(exc).__name__)
+            raise GoogleAuthError("Netzwerk- oder Konfigurationsfehler bei Google OAuth.") from exc
+
+        with _CACHE_LOCK:
+            _CREDENTIALS_CACHE[cache_key] = credentials
         return credentials
 
     def get_access_token(self) -> str:
