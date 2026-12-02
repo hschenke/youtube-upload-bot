@@ -15,6 +15,7 @@ from src.domain.exceptions import InputValidationError
 from src.domain.models import UploadResult, UploadRunRecord
 from src.notifications.email_renderer import (
     build_dashboard_history_url,
+    build_dashboard_queue_url,
     render_empty_queue_email,
     render_run_error_email,
     render_upload_success_email,
@@ -40,6 +41,7 @@ class EmailNotificationChannel:
         *,
         profile_name: str,
         remaining_in_queue: int,
+        channel_label: str = "",
     ) -> bool:
         if not self._settings.notify_on_upload:
             return False
@@ -49,21 +51,46 @@ class EmailNotificationChannel:
             profile_name=profile_name,
             remaining_in_queue=remaining_in_queue,
             dashboard_url=dash_url,
+            channel_label=channel_label,
         )
-        return self._send(f"🎬 Uploaded: {result.title[:80]}", html_body)
+        prefix = f"[{channel_label}] " if channel_label.strip() else ""
+        return self._send(f"🎬 {prefix}Hochgeladen: {result.title[:70]}", html_body)
 
-    def send_empty_queue_notice(self, profile_name: str) -> bool:
+    def send_empty_queue_notice(
+        self,
+        profile_name: str,
+        *,
+        channel_label: str = "",
+    ) -> bool:
         if not self._settings.notify_on_empty_queue:
             return False
-        dash_url = build_dashboard_history_url(self._settings.streamlit_app_url)
-        html_body = render_empty_queue_email(profile_name, dashboard_url=dash_url)
-        return self._send("📭 YouTube-Upload-Bot: Queue ist leer", html_body)
+        queue_url = build_dashboard_queue_url(self._settings.streamlit_app_url)
+        html_body = render_empty_queue_email(
+            profile_name,
+            dashboard_url=queue_url,
+            channel_label=channel_label,
+        )
+        prefix = f"[{channel_label}] " if channel_label.strip() else ""
+        return self._send(f"📭 {prefix}Video-Queue ist leer", html_body)
 
-    def send_error_notice(self, run: UploadRunRecord, error_summary: str) -> bool:
+    def send_error_notice(
+        self,
+        run: UploadRunRecord,
+        error_summary: str,
+        *,
+        channel_label: str = "",
+    ) -> bool:
         if not self._settings.notify_on_error:
             return False
-        html_body = render_run_error_email(run, error_summary)
-        return self._send(f"⚠️ YouTube-Upload-Bot Fehler ({run.profile_name or 'all'})", html_body)
+        hist_url = build_dashboard_history_url(self._settings.streamlit_app_url)
+        html_body = render_run_error_email(
+            run,
+            error_summary,
+            channel_label=channel_label,
+            dashboard_url=hist_url,
+        )
+        prefix = f"[{channel_label}] " if channel_label.strip() else ""
+        return self._send(f"⚠️ {prefix}YouTube-Upload-Bot Fehler", html_body)
 
     def send_test_email(self, override_recipient: str = "") -> tuple[bool, str]:
         raw_to = override_recipient.strip() or self._settings.email_to.strip()

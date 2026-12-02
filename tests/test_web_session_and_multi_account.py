@@ -403,7 +403,41 @@ def test_cli_worker_respects_per_account_schedule_and_check_due(
     assert cli_main(["--respect-schedule", "--trigger-source", "github_actions"]) == 0
     assert executed_accounts == ["acc_a"]
 
-    # Nach Durchlauf wurde last_auto_upload_date nur für acc_a gesetzt -> check-due nun false
+    # Nach EMPTY wurde nur last_empty_notice_date gesetzt -> check-due bei leerer Queue false
+    assert cli_main(["--check-due"]) == 0
+    assert "due=false" in capsys.readouterr().out
+
+    # Sobald später am selben Tag ein Video nachgelegt wird -> check-due sofort true und Upload läuft
+    repo = create_repository(base)
+    try:
+        repo.upsert_staged_video(
+            DriveVideoFile("drv_new", "late_clip.mp4", "video/mp4", 1024),
+            account_id="acc_a",
+        )
+    finally:
+        repo.close()
+
+    assert cli_main(["--check-due"]) == 0
+    assert "due=true" in capsys.readouterr().out
+
+    class _FakeUploadPipeline:
+        def __init__(self, cfg: object, repository: object, *, account_id: str | None = None) -> None:
+            self.account_id = account_id or ""
+
+        def run_scheduled_upload(self, **kwargs: object) -> UploadRunRecord:
+            return UploadRunRecord(
+                run_id=f"run_up_{self.account_id}",
+                started_at="2026-12-02T14:00:00+00:00",
+                finished_at="2026-12-02T14:00:10+00:00",
+                trigger_source=TriggerSource.GITHUB_ACTIONS,
+                status=RunStatus.SUCCESS,
+                uploaded_count=1,
+                uploaded_video_ids=("yt_late_1",),
+                account_id=self.account_id,
+            )
+
+    monkeypatch.setattr("src.worker.cli_worker.UploadPipelineService", _FakeUploadPipeline)
+    assert cli_main(["--respect-schedule", "--trigger-source", "github_actions"]) == 0
     assert cli_main(["--check-due"]) == 0
     assert "due=false" in capsys.readouterr().out
 

@@ -1,4 +1,4 @@
-"""Minimalistisches Google-OAuth-Login-Gate mit verschlüsseltem 30-Tage-Browser-Cookie."""
+"""Minimalistisches Google-OAuth-Login-Gate mit 30-Tage-Browser-Session (`localStorage` + Cookie)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,11 @@ from src.security.google_oauth import GoogleWebOAuthFlow
 from src.security.web_session import decrypt_web_session_id, resolve_web_session_cookie
 from src.storage.repository import SqlBotRepository
 from src.ui.cookie_bridge import (
+    clear_browser_read_state,
     flush_pending_cookie_sync,
     queue_cookie_delete,
     read_browser_session_cookie,
+    read_browser_storage_token,
 )
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
@@ -32,7 +34,7 @@ def clear_google_login_session(
     *,
     settings: AppSettings | None = None,
 ) -> None:
-    """Meldet den Nutzer lokal ab, widerruft die Server-Session und löscht das Cookie."""
+    """Meldet den Nutzer lokal ab, widerruft die Server-Session und löscht Browser-Daten."""
     session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
     if not session_id and settings is not None:
         raw_cookie = read_browser_session_cookie()
@@ -52,6 +54,7 @@ def clear_google_login_session(
     ):
         st.session_state.pop(key, None)
 
+    clear_browser_read_state()
     st.session_state[_JUST_LOGGED_OUT_KEY] = True
     queue_cookie_delete()
 
@@ -60,7 +63,7 @@ def enforce_google_authentication(
     settings: AppSettings,
     repository: SqlBotRepository,
 ) -> GoogleAccountRecord:
-    """Erzwingt eine gültige Session (Memory oder verschlüsseltes Browser-Cookie)."""
+    """Erzwingt eine gültige Session (Memory, `st.context.cookies` oder `localStorage`)."""
     logged_in_id = str(st.session_state.get(_LOGGED_IN_ACCOUNT_KEY) or "").strip()
     if logged_in_id:
         account = repository.get_google_account(logged_in_id)
@@ -81,7 +84,17 @@ def enforce_google_authentication(
                 st.session_state[_LOGGED_IN_ACCOUNT_KEY] = account.account_id
                 st.session_state[_WEB_SESSION_ID_KEY] = session_rec.session_id
                 return account
-            queue_cookie_delete()
+
+        stored_token = read_browser_storage_token()
+        if isinstance(stored_token, str) and stored_token.strip():
+            resolved = resolve_web_session_cookie(stored_token, settings, repository)
+            if resolved is not None:
+                session_rec, account = resolved
+                st.session_state[_LOGGED_IN_ACCOUNT_KEY] = account.account_id
+                st.session_state[_WEB_SESSION_ID_KEY] = session_rec.session_id
+                st.rerun()
+            else:
+                queue_cookie_delete()
 
     _, center_col, _ = st.columns([1, 2.2, 1])
     with center_col, st.container(border=True):

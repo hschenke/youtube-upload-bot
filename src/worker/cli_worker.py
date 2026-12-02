@@ -117,7 +117,13 @@ def main(argv: list[str] | None = None) -> int:
                     base_settings,
                     account_id=acct_id or None,
                 )
-                due, _, reason = is_daily_upload_due(acct_settings)
+                has_queued = bool(
+                    repository.list_queued_chronological(limit=1, account_id=acct_id or None)
+                )
+                due, _, reason = is_daily_upload_due(
+                    acct_settings,
+                    has_queued_videos=has_queued,
+                )
                 logging.info("Zeitplan-Prüfung (%s): %s", acct_label, reason)
                 if due:
                     any_due = True
@@ -139,7 +145,13 @@ def main(argv: list[str] | None = None) -> int:
                 account_id=acct_id or None,
             )
 
-            due, today_local, reason = is_daily_upload_due(acct_settings)
+            has_queued = bool(
+                repository.list_queued_chronological(limit=1, account_id=acct_id or None)
+            )
+            due, today_local, reason = is_daily_upload_due(
+                acct_settings,
+                has_queued_videos=has_queued,
+            )
             if args.respect_schedule and not due:
                 logging.info("Auto-Upload übersprungen für %s (%s).", acct_label, reason)
                 continue
@@ -167,12 +179,11 @@ def main(argv: list[str] | None = None) -> int:
                 video_id=args.video_id,
                 trigger_source=TriggerSource(args.trigger_source),
             )
-            if (
-                args.respect_schedule
-                and not args.dry_run
-                and run_record.status in {RunStatus.SUCCESS, RunStatus.PARTIAL, RunStatus.EMPTY}
-            ):
-                repository.set_account_setting(acct_id, "last_auto_upload_date", today_local)
+            if args.respect_schedule and not args.dry_run:
+                if run_record.uploaded_count > 0:
+                    repository.set_account_setting(acct_id, "last_auto_upload_date", today_local)
+                elif run_record.status == RunStatus.EMPTY:
+                    repository.set_account_setting(acct_id, "last_empty_notice_date", today_local)
 
             logging.info(
                 "Run %s [%s] (%s): %s",

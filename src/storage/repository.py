@@ -49,6 +49,7 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
         "daily_upload_time",
         "schedule_timezone",
         "last_auto_upload_date",
+        "last_empty_notice_date",
         "drive_staging_folder_name",
         "drive_staging_folder_id",
         "gemini_model",
@@ -58,7 +59,9 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
         "notify_on_empty_queue",
     }
 )
-_STRICT_ACCOUNT_ONLY_SETTINGS = frozenset({"drive_staging_folder_id", "last_auto_upload_date"})
+_STRICT_ACCOUNT_ONLY_SETTINGS = frozenset(
+    {"drive_staging_folder_id", "last_auto_upload_date", "last_empty_notice_date"}
+)
 logger = logging.getLogger(__name__)
 
 
@@ -889,6 +892,9 @@ class SqlBotRepository:
             or base.schedule_timezone,
             last_auto_upload_date=_pick_str(
                 "last_auto_upload_date", base.last_auto_upload_date
+            ),
+            last_empty_notice_date=_pick_str(
+                "last_empty_notice_date", base.last_empty_notice_date
             ),
         )
 

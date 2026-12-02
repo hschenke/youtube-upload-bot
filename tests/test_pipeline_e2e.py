@@ -139,11 +139,11 @@ class _FakeNotifier:
         self.success_calls += 1
         return True
 
-    def send_empty_queue_notice(self, profile_name: str) -> bool:
+    def send_empty_queue_notice(self, profile_name: str, **kwargs: object) -> bool:
         self.empty_calls += 1
         return True
 
-    def send_error_notice(self, run: object, error_summary: str) -> bool:
+    def send_error_notice(self, run: object, error_summary: str, **kwargs: object) -> bool:
         self.error_calls += 1
         return True
 

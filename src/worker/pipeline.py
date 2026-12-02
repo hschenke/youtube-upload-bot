@@ -667,6 +667,15 @@ class UploadPipelineService:
             return None
         return downloader(thumbnail_link)
 
+    def _resolve_channel_label(self) -> str:
+        if not self._account_id:
+            return ""
+        acc = self._repo.get_google_account(self._account_id)
+        if acc is None:
+            return ""
+        channel = (acc.youtube_channel_title or "").strip()
+        return f"{channel} ({acc.email})" if channel else acc.email
+
     def _notify_single_upload(self, result: UploadResult, *, profile_name: str) -> None:
         remaining = len(
             self._repo.list_videos(
@@ -679,6 +688,7 @@ class UploadPipelineService:
             result,
             profile_name=profile_name,
             remaining_in_queue=remaining,
+            channel_label=self._resolve_channel_label(),
         )
 
     def _send_run_notifications(
@@ -690,10 +700,18 @@ class UploadPipelineService:
     ) -> None:
         if run_record.dry_run:
             return
+        channel_label = self._resolve_channel_label()
         if run_record.status == RunStatus.EMPTY:
-            self._notifier.send_empty_queue_notice(profile_name)
+            self._notifier.send_empty_queue_notice(
+                profile_name,
+                channel_label=channel_label,
+            )
         elif run_record.failed_count > 0 and errors:
-            self._notifier.send_error_notice(run_record, "\n".join(errors))
+            self._notifier.send_error_notice(
+                run_record,
+                "\n".join(errors),
+                channel_label=channel_label,
+            )
 
     @staticmethod
     def _determine_run_status(counters: _RunCounters) -> RunStatus:

@@ -37,6 +37,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(auth_view.enforce_google_authentication)
     assert callable(auth_view.clear_google_login_session)
     assert callable(cookie_bridge.read_browser_session_cookie)
+    assert callable(cookie_bridge.read_browser_storage_token)
     assert callable(cookie_bridge.flush_pending_cookie_sync)
     assert callable(web_session.issue_web_session_cookie)
     assert callable(web_session.resolve_web_session_cookie)

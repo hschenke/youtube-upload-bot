@@ -65,3 +65,29 @@ def test_is_daily_upload_due_respects_time_timezone_and_last_date() -> None:
         disabled, now_utc=datetime(2026, 7, 15, 20, 0, tzinfo=UTC)
     )
     assert due_disabled is False
+
+
+def test_is_daily_upload_due_does_not_block_uploads_after_empty_notice() -> None:
+    empty_notified_today = AppSettings(
+        auto_upload_enabled=True,
+        daily_upload_time="15:00",
+        schedule_timezone="Europe/Berlin",
+        last_auto_upload_date="",
+        last_empty_notice_date="2026-12-02",
+    )
+
+    # Queue noch leer -> heute keine zweite Leer-Mail senden
+    due_empty, _, _ = is_daily_upload_due(
+        empty_notified_today,
+        now_utc=datetime(2026, 12, 2, 15, 0, tzinfo=UTC),
+        has_queued_videos=False,
+    )
+    assert due_empty is False
+
+    # Sobald ein Video in der Queue liegt -> Upload darf heute noch laufen
+    due_with_video, _, _ = is_daily_upload_due(
+        empty_notified_today,
+        now_utc=datetime(2026, 12, 2, 15, 0, tzinfo=UTC),
+        has_queued_videos=True,
+    )
+    assert due_with_video is True

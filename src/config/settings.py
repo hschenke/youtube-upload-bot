@@ -170,6 +170,7 @@ class AppSettings:
     daily_upload_time: str = DEFAULT_DAILY_UPLOAD_TIME
     schedule_timezone: str = DEFAULT_SCHEDULE_TIMEZONE
     last_auto_upload_date: str = ""
+    last_empty_notice_date: str = ""
     default_profiles: tuple[UploadProfile, ...] = field(default_factory=tuple)
 
     @property
@@ -293,5 +294,6 @@ def load_app_settings(
             str(yaml_data.get("schedule_timezone") or DEFAULT_SCHEDULE_TIMEZONE),
         ),
         last_auto_upload_date=_get_config_value("LAST_AUTO_UPLOAD_DATE", secrets_map),
+        last_empty_notice_date=_get_config_value("LAST_EMPTY_NOTICE_DATE", secrets_map),
         default_profiles=_parse_default_profiles(yaml_data),
     )

@@ -54,8 +54,10 @@ def get_local_today_str(settings: AppSettings, now_utc: datetime | None = None) 
 def is_daily_upload_due(
     settings: AppSettings,
     now_utc: datetime | None = None,
+    *,
+    has_queued_videos: bool = True,
 ) -> tuple[bool, str, str]:
-    """Prüft, ob der tägliche automatische Upload heute fällig ist."""
+    """Prüft, ob heute ein Auto-Upload oder eine einmalige Leer-Meldung fällig ist."""
     current = now_utc or datetime.now(UTC)
     if current.tzinfo is None:
         current = current.replace(tzinfo=UTC)
@@ -68,7 +70,7 @@ def is_daily_upload_due(
         return False, today_local, "Automatischer Upload ist deaktiviert."
 
     if settings.last_auto_upload_date.strip() == today_local:
-        return False, today_local, f"Heute ({today_local}) bereits ausgeführt."
+        return False, today_local, f"Heute ({today_local}) bereits ein Video hochgeladen."
 
     target_str = normalize_daily_time(settings.daily_upload_time)
     target_hour, target_minute = (int(part) for part in target_str.split(":"))
@@ -78,6 +80,13 @@ def is_daily_upload_due(
             False,
             today_local,
             f"Noch nicht fällig ({now_local:%H:%M} < {target_str} {tz_label}).",
+        )
+
+    if not has_queued_videos and settings.last_empty_notice_date.strip() == today_local:
+        return (
+            False,
+            today_local,
+            f"Queue leer und heute ({today_local}) bereits benachrichtigt.",
         )
 
     return True, today_local, f"Fällig ({now_local:%H:%M} >= {target_str} {tz_label})."
