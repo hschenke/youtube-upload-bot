@@ -1,15 +1,25 @@
-"""Import- & Smoke-Tests für CLI, Formatter, Cookies, Cache-State und Streamlit-UI-Module."""
+"""Import-, Render- & Smoke-Tests für CLI, Formatter, Cookies, Cache-State und Streamlit-Views."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from src.domain.enums import RunStatus, VideoQueueStatus
+import pytest
+from src.config.settings import load_app_settings
+from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
+from src.domain.models import (
+    DriveVideoFile,
+    GoogleAccountRecord,
+    UploadRunRecord,
+)
 from src.security import web_session
+from src.security.crypto import generate_encryption_key
+from src.storage.repository import create_repository
 from src.ui import app as ui_app
 from src.ui import auth_view, cookie_bridge, formatters, state, styles
 from src.ui.views import history_view, queue_view, settings_view
 from src.worker.cli_worker import build_arg_parser
+from streamlit.testing.v1 import AppTest
 
 
 def test_ui_modules_and_formatters_smoke() -> None:
@@ -31,6 +41,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(web_session.issue_web_session_cookie)
     assert callable(web_session.resolve_web_session_cookie)
     assert callable(state.invalidate_app_cache)
+    assert callable(state.ensure_app_cache_version)
     assert callable(state.get_cached_google_accounts)
     assert callable(styles.inject_global_styles)
     assert callable(queue_view.render_queue_view)
@@ -62,3 +73,159 @@ def test_cli_arg_parser() -> None:
 
     due_only = parser.parse_args(["--check-due"])
     assert due_only.check_due is True
+
+
+def test_resolve_fresh_repository_clears_stale_hot_reload_instance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "reload.db"))
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+
+    class _StaleLegacyRepo:
+        pass
+
+    cleared = False
+
+    def fake_clear() -> None:
+        nonlocal cleared
+        cleared = True
+
+    calls = 0
+
+    def fake_cached(settings_arg: object, ver: str) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _StaleLegacyRepo()
+        return create_repository(base)
+
+    fake_cached.clear = fake_clear  # type: ignore[attr-defined]
+    monkeypatch.setattr(ui_app, "_get_shared_repository", fake_cached)
+
+    repo = ui_app._resolve_fresh_repository(base)
+    try:
+        assert cleared is True
+        assert hasattr(repo, "has_account_resend_api_key")
+    finally:
+        repo.close()
+
+
+def test_streamlit_apptest_renders_login_and_all_three_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "ui_apptest.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_key")
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc_1 = GoogleAccountRecord(
+            account_id="acc_ui_1",
+            email="ui1@example.com",
+            display_name="UI One",
+            youtube_channel_id="ch_ui_1",
+            youtube_channel_title="Channel One",
+            encrypted_refresh_token="enc_1",
+        )
+        acc_2 = GoogleAccountRecord(
+            account_id="acc_ui_2",
+            email="ui2@example.com",
+            display_name="UI Two",
+            youtube_channel_id="ch_ui_2",
+            youtube_channel_title="Channel Two",
+            encrypted_refresh_token="enc_2",
+        )
+        repo.upsert_google_account(acc_1, set_active=True)
+        repo.upsert_google_account(acc_2, set_active=False)
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_q_1",
+                filename="queued_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=2048,
+                width=1080,
+                height=1920,
+                duration_seconds=20.0,
+                original_created_at="2026-09-01T10:00:00Z",
+            ),
+            account_id=acc_1.account_id,
+        )
+        up_item = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_up_1",
+                filename="done_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=4096,
+                width=1080,
+                height=1920,
+                duration_seconds=15.0,
+                original_created_at="2026-08-01T10:00:00Z",
+            ),
+            account_id=acc_1.account_id,
+        )
+        repo.mark_video_uploaded(
+            up_item.id,
+            profile_name="shorts",
+            youtube_video_id="yt_ui_1",
+            youtube_url="https://youtube.com/shorts/yt_ui_1",
+            generated_title="UI Clip Title",
+            generated_description="Desc #Shorts",
+            generated_hashtags=["#Shorts"],
+            drive_trashed=True,
+        )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_ui_1",
+                started_at="2026-12-02T10:00:00+00:00",
+                finished_at="2026-12-02T10:00:05+00:00",
+                trigger_source=TriggerSource.STREAMLIT,
+                profile_name="auto",
+                status=RunStatus.SUCCESS,
+                scanned_count=1,
+                eligible_count=1,
+                uploaded_count=1,
+                summary_message="OK",
+                account_id=acc_1.account_id,
+            )
+        )
+    finally:
+        repo.close()
+
+    # 1. Login-Gate ohne Session rendert sauber ohne Exceptions
+    def _run_login() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    login_app = AppTest.from_function(_run_login).run(timeout=15)
+    assert not login_app.exception
+    assert any("YouTube-Upload-Bot" in s.value for s in login_app.subheader)
+
+    # 2. Authentifizierte App mit Queue, Historie & Settings ohne Exceptions
+    def _run_authenticated() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_authenticated)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_ui_1"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Warteschlange" in s.value for s in app.subheader)
+
+    app.query_params["view"] = "history"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Hochgeladene Videos" in s.value for s in app.subheader)
+
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Google-Konten" in s.value for s in app.subheader)
+    assert any("Test-E-Mail an ui1@example.com senden" in b.label for b in app.button)
+    ui_app._get_shared_repository.clear()

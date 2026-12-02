@@ -14,6 +14,7 @@ from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
 from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
 from src.ui.state import (
+    ensure_app_cache_version,
     get_cached_google_accounts,
     get_cached_runtime_settings,
     invalidate_app_cache,
@@ -35,9 +36,19 @@ _NAV_PAGES = ("🎬 Queue", "📺 Historie", "⚙️ Settings")
 
 
 @st.cache_resource
-def _get_shared_repository(base_settings: AppSettings) -> SqlBotRepository:
-    """Hält die Datenbankverbindung (inkl. Turso Keep-Alive) pro Prozess warm."""
+def _get_shared_repository(base_settings: AppSettings, app_version: str) -> SqlBotRepository:
+    """Hält die Datenbankverbindung (inkl. Turso Keep-Alive) pro App-Version warm."""
+    _ = app_version
     return create_repository(base_settings)
+
+
+def _resolve_fresh_repository(base_settings: AppSettings) -> SqlBotRepository:
+    """Erkennt Hot-Reloaded Klasseninstanzen aus `@st.cache_resource` und erneuert sie sauber."""
+    repository = _get_shared_repository(base_settings, __version__)
+    if not isinstance(repository, SqlBotRepository):
+        _get_shared_repository.clear()
+        repository = _get_shared_repository(base_settings, __version__)
+    return repository
 
 
 def _format_account_option(account: GoogleAccountRecord) -> str:
@@ -188,7 +199,8 @@ def run_streamlit_app() -> None:
     inject_global_styles()
 
     base_settings = load_app_settings()
-    repository = _get_shared_repository(base_settings)
+    ensure_app_cache_version(__version__)
+    repository = _resolve_fresh_repository(base_settings)
     global_settings = get_cached_runtime_settings(base_settings, repository)
     _handle_google_oauth_callback(global_settings, repository)
 

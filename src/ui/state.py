@@ -12,6 +12,14 @@ _RUNTIME_SETTINGS_CACHE_KEY = "ytbot_cached_runtime_settings_map"
 _ACCOUNTS_CACHE_KEY = "ytbot_cached_google_accounts"
 _ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_cached_active_account"
 _HAS_ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_has_cached_active_account"
+_APP_VERSION_CACHE_KEY = "ytbot_cached_app_version"
+
+
+def ensure_app_cache_version(app_version: str) -> None:
+    """Invalidiert den Session-Cache automatisch nach einem Code-/Deploy-Update."""
+    if st.session_state.get(_APP_VERSION_CACHE_KEY) != app_version:
+        invalidate_app_cache()
+        st.session_state[_APP_VERSION_CACHE_KEY] = app_version
 
 
 def invalidate_app_cache() -> None:
