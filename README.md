@@ -17,13 +17,15 @@ Streamlit Cloud Web-App (Desktop & Mobile-First Top-Bar)
    ├─► Queue-Karten mit Video-Thumbnail, Aufnahme-Datum & Drive-Videolink
    └─► Zeitplan & Non-Secret Settings je Google-Konto in Turso DB
 
-GitHub Actions Cron (alle 30 Min :10/:40 -> prüft Zeitplan aller Konten via --check-due)
-   ├─► Lädt je Kanal zur konfigurierten Tageszeit das älteste Queue-Video hoch
+Google Cloud Scheduler (`*/15 * * * *` -> GitHub `workflow_dispatch` mit `respect_schedule=true`)
+   ├─► Endpunkt: `POST https://api.github.com/repos/hschenke/youtube-upload-bot/actions/workflows/upload_videos.yaml/dispatches`
+   ├─► Body: `{"ref":"main","inputs":{"respect_schedule":"true"}}`
+   ├─► Prüft DB-Zeitplan je Kanal via `--check-due` und lädt einmal täglich zur konfigurierten Uhrzeit hoch
    ├─► ffprobe (Rotation-aware Hochkant/Querformat) + Thumbnail-Extraktion
    ├─► Gemini Interactions API + Files API (100 % automatische Metadaten)
    ├─► YouTube Data API v3 (Short bei Hochkant ≤180s, sonst Standard-Video)
    ├─► Drive Staging Kopie → Papierkorb
-   └─► E-Mail-Benachrichtigung (Resend / SMTP)
+   └─► E-Mail-Benachrichtigung (Resend)
 ```
 
 ---

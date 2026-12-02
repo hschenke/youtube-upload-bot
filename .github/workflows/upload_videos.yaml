@@ -2,11 +2,15 @@ name: Scheduled YouTube Video Upload
 
 on:
   schedule:
-    # Alle 30 Minuten bei :10 / :40 (vermeidet volle Stunden wegen Cron-Jitter);
-    # tatsächliche Tages-Uhrzeit kommt dynamisch aus den DB-Settings.
-    - cron: "10,40 * * * *"
+    # Stündliches Fallback-Backup (primärer Trigger erfolgt alle 15 Min per Google Cloud Scheduler -> workflow_dispatch).
+    - cron: "27 * * * *"
   workflow_dispatch:
     inputs:
+      respect_schedule:
+        description: "Nur hochladen, wenn Tageszeitplan fällig ist (true für Cloud Scheduler)"
+        required: false
+        default: "false"
+        type: string
       dry_run:
         description: "Nur simulieren ohne YouTube-Upload und Drive-Papierkorb"
         required: false
@@ -53,7 +57,7 @@ jobs:
 
       - name: Konfigurierten Tageszeitplan prüfen
         id: schedule_check
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || inputs.respect_schedule == 'true'
         env:
           PYTHONUNBUFFERED: "1"
           TURSO_URL: ${{ secrets.TURSO_URL }}
@@ -62,15 +66,16 @@ jobs:
           python -m src.worker.cli_worker --check-due >> "$GITHUB_OUTPUT"
 
       - name: FFmpeg für exakte Video-Analyse installieren
-        if: github.event_name != 'schedule' || steps.schedule_check.outputs.due == 'true'
+        if: (github.event_name != 'schedule' && inputs.respect_schedule != 'true') || steps.schedule_check.outputs.due == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg
 
       - name: Chronologischen Video-Upload ausführen
-        if: github.event_name != 'schedule' || steps.schedule_check.outputs.due == 'true'
+        if: (github.event_name != 'schedule' && inputs.respect_schedule != 'true') || steps.schedule_check.outputs.due == 'true'
         env:
           PYTHONUNBUFFERED: "1"
+          INPUT_RESPECT_SCHEDULE: ${{ inputs.respect_schedule }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_PRIVACY: ${{ inputs.privacy }}
           INPUT_MAX_UPLOADS: ${{ inputs.max_uploads }}
@@ -86,7 +91,7 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           ARGS="--trigger-source github_actions"
-          if [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --respect-schedule"; fi
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "$INPUT_RESPECT_SCHEDULE" = "true" ]; then ARGS="$ARGS --respect-schedule"; fi
           if [ "$INPUT_DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
           if [ -n "$INPUT_PRIVACY" ]; then ARGS="$ARGS --privacy $INPUT_PRIVACY"; fi
           if [ -n "$INPUT_MAX_UPLOADS" ] && [ "$INPUT_MAX_UPLOADS" != "0" ]; then ARGS="$ARGS --max-uploads $INPUT_MAX_UPLOADS"; fi

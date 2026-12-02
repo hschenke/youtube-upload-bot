@@ -22,6 +22,7 @@ class GitHubActionsDispatcher:
     def trigger_upload_run(
         self,
         *,
+        respect_schedule: bool = False,
         dry_run: bool = False,
         privacy: str = "",
         max_uploads: int = 0,
@@ -50,6 +51,7 @@ class GitHubActionsDispatcher:
                 json={
                     "ref": self._settings.github_branch,
                     "inputs": {
+                        "respect_schedule": "true" if respect_schedule else "false",
                         "dry_run": "true" if dry_run else "false",
                         "privacy": privacy.strip(),
                         "max_uploads": str(max(0, int(max_uploads))),
