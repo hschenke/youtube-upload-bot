@@ -1,4 +1,4 @@
-"""Zentrale Desktop- & Mobile-CSS-Styles (inkl. Streamlit-Topbar-Freiraum & Thumbnails)."""
+"""Zentrale Desktop- & Mobile-CSS-Styles (inkl. Topbar-Freiraum, Account-Bar & Thumbnails)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,10 @@ import streamlit as st
 
 _APP_CSS = """
 <style>
+    section[data-testid="stSidebar"],
+    div[data-testid="stSidebarCollapsedControl"] {
+        display: none !important;
+    }
     .block-container {
         max-width: 1080px;
         padding-top: 4.25rem !important;
@@ -13,11 +17,37 @@ _APP_CSS = """
         padding-left: 1.5rem;
         padding-right: 1.5rem;
     }
+    div[data-testid="stVerticalBlockBorderWrapper"] {
+        border-radius: 14px;
+    }
     div[data-testid="stMetric"] {
         background: rgba(255, 255, 255, 0.03);
         border: 1px solid rgba(255, 255, 255, 0.08);
         border-radius: 10px;
         padding: 10px 14px;
+    }
+    div[data-testid="stImage"] img {
+        max-height: 170px;
+        object-fit: cover;
+        border-radius: 8px;
+    }
+    .ytbot-brand {
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+        display: flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+    }
+    .ytbot-ver {
+        font-size: 0.72rem;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        color: #CBD5E1;
     }
     .ytbot-thumb-placeholder {
         aspect-ratio: 16 / 10;
@@ -41,11 +71,25 @@ _APP_CSS = """
         color: #FF8FA3;
         margin-bottom: 4px;
     }
+    .ytbot-cross-badge {
+        display: inline-block;
+        padding: 4px 10px;
+        border-radius: 8px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        background: rgba(56, 189, 248, 0.12);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        color: #BAE6FD;
+        margin: 0.25rem 0 0.5rem 0;
+    }
     @media (max-width: 768px) {
         .block-container {
-            padding-top: 3.75rem !important;
+            padding-top: 3.5rem !important;
             padding-left: 0.85rem;
             padding-right: 0.85rem;
+        }
+        .ytbot-brand {
+            font-size: 1.08rem;
         }
         button,
         a[data-testid="stBaseButton-primary"],

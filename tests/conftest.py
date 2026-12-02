@@ -10,6 +10,7 @@ from src.security.google_oauth import clear_credentials_cache
 def _isolate_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     clear_credentials_cache()
     monkeypatch.setattr("src.config.settings._read_streamlit_secrets", dict)
+    monkeypatch.setattr("src.config.settings.load_dotenv", lambda *a, **kw: False)
     for var in (
         "TURSO_URL",
         "TURSO_KEY",

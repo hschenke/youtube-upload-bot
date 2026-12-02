@@ -12,6 +12,7 @@ from src.config.constants import (
     DEFAULT_QUERY_LIMIT,
     DRIVE_WEB_URL_TEMPLATE,
     OAUTH_STATE_TTL_SECONDS,
+    WEB_SESSION_TTL_SECONDS,
 )
 from src.config.settings import AppSettings
 from src.domain.enums import VideoQueueStatus
@@ -23,6 +24,7 @@ from src.domain.models import (
     UploadProfile,
     UploadRunRecord,
     VideoQueueItem,
+    WebSessionRecord,
 )
 from src.storage.executor import SqlExecutor
 from src.storage.row_mappers import (
@@ -31,11 +33,29 @@ from src.storage.row_mappers import (
     row_to_upload_profile,
     row_to_upload_run,
     row_to_video_queue_item,
+    row_to_web_session,
 )
 from src.storage.schema import SCHEMA_STATEMENTS
 from src.storage.sqlite_executor import SqliteExecutor
 from src.storage.turso_executor import TursoExecutor
 from src.worker.schedule import normalize_daily_time
+
+_ACCOUNT_SCOPED_SETTINGS = frozenset(
+    {
+        "auto_upload_enabled",
+        "daily_upload_time",
+        "schedule_timezone",
+        "last_auto_upload_date",
+        "drive_staging_folder_name",
+        "drive_staging_folder_id",
+        "gemini_model",
+        "email_to",
+        "notify_on_upload",
+        "notify_on_error",
+        "notify_on_empty_queue",
+    }
+)
+_STRICT_ACCOUNT_ONLY_SETTINGS = frozenset({"drive_staging_folder_id", "last_auto_upload_date"})
 
 
 def utc_now_iso() -> str:
@@ -66,19 +86,67 @@ class SqlBotRepository:
     def _ensure_schema(self) -> None:
         statements = [(stmt, ()) for stmt in SCHEMA_STATEMENTS]
         self._executor.execute_batch(statements)
-        self._migrate_video_queue_columns()
+        self._migrate_legacy_tables()
 
-    def _migrate_video_queue_columns(self) -> None:
-        """Fügt neue Spalten idempotent in bestehende SQLite/Turso-Tabellen ein."""
-        res = self._executor.execute("PRAGMA table_info(video_queue)")
-        existing_cols = {str(row.get("name") or "").strip().lower() for row in res.rows}
+    def _migrate_legacy_tables(self) -> None:
+        """Fügt neue Spalten & Indizes idempotent in bestehende SQLite/Turso-Tabellen ein."""
+        q_cols = {
+            str(row.get("name") or "").strip().lower()
+            for row in self._executor.execute("PRAGMA table_info(video_queue)").rows
+        }
+        r_cols = {
+            str(row.get("name") or "").strip().lower()
+            for row in self._executor.execute("PRAGMA table_info(upload_runs)").rows
+        }
         migrations: list[tuple[str, tuple[object, ...]]] = []
-        if "drive_web_url" not in existing_cols:
+        if "drive_web_url" not in q_cols:
             migrations.append(("ALTER TABLE video_queue ADD COLUMN drive_web_url TEXT", ()))
-        if "thumbnail_b64" not in existing_cols:
+        if "thumbnail_b64" not in q_cols:
             migrations.append(("ALTER TABLE video_queue ADD COLUMN thumbnail_b64 TEXT", ()))
-        if migrations:
-            self._executor.execute_batch(migrations)
+        if "account_id" not in q_cols:
+            migrations.append(
+                ("ALTER TABLE video_queue ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", ())
+            )
+        if "account_id" not in r_cols:
+            migrations.append(
+                ("ALTER TABLE upload_runs ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", ())
+            )
+        migrations.extend(
+            [
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_video_queue_account_status "
+                    "ON video_queue(account_id, status)",
+                    (),
+                ),
+                (
+                    "CREATE INDEX IF NOT EXISTS idx_upload_runs_account_started "
+                    "ON upload_runs(account_id, started_at DESC)",
+                    (),
+                ),
+            ]
+        )
+        self._executor.execute_batch(migrations)
+        self._backfill_legacy_account_ids()
+
+    def _backfill_legacy_account_ids(self) -> None:
+        """Ordnet bestehende Altdaten ohne `account_id` dem aktuell aktiven Konto zu."""
+        active = self.get_active_google_account()
+        if active is None:
+            return
+        self._executor.execute_batch(
+            [
+                (
+                    "UPDATE video_queue SET account_id = ? "
+                    "WHERE account_id = '' OR account_id IS NULL",
+                    (active.account_id,),
+                ),
+                (
+                    "UPDATE upload_runs SET account_id = ? "
+                    "WHERE account_id = '' OR account_id IS NULL",
+                    (active.account_id,),
+                ),
+            ]
+        )
 
     def close(self) -> None:
         self._executor.close()
@@ -185,8 +253,9 @@ class SqlBotRepository:
         drive_file_id: str | None = None,
         photos_media_id: str | None = None,
         content_sha256: str | None = None,
+        account_id: str | None = None,
     ) -> bool:
-        """Dreifache Duplikatsprüfung über Drive-ID, Photos-ID und Content-SHA256."""
+        """Dreifache Duplikatsprüfung über Drive-ID, Photos-ID und Content-SHA256 (pro Konto)."""
         clauses: list[str] = []
         params: list[str] = []
         if drive_file_id:
@@ -202,10 +271,13 @@ class SqlBotRepository:
             return False
 
         where_expr = " OR ".join(clauses)
-        res = self._executor.execute(
-            f"SELECT id FROM video_queue WHERE status = 'uploaded' AND ({where_expr}) LIMIT 1",  # noqa: S608
-            params,
-        )
+        if account_id:
+            sql = f"SELECT id FROM video_queue WHERE status = 'uploaded' AND account_id = ? AND ({where_expr}) LIMIT 1"  # noqa: S608
+            exec_params = [account_id, *params]
+        else:
+            sql = f"SELECT id FROM video_queue WHERE status = 'uploaded' AND ({where_expr}) LIMIT 1"  # noqa: S608
+            exec_params = params
+        res = self._executor.execute(sql, exec_params)
         return bool(res.rows)
 
     def get_video_by_id(self, video_id: str) -> VideoQueueItem | None:
@@ -226,6 +298,7 @@ class SqlBotRepository:
         self,
         drive_file: DriveVideoFile,
         *,
+        account_id: str = "",
         width: int | None = None,
         height: int | None = None,
         duration_seconds: float | None = None,
@@ -235,6 +308,7 @@ class SqlBotRepository:
     ) -> VideoQueueItem:
         """Synchronisiert eine Drive-Staging-Datei idempotent in `video_queue`."""
         now = utc_now_iso()
+        clean_account_id = (account_id or "").strip()
         existing = self.get_video_by_drive_id(drive_file.drive_file_id)
         eff_width = width if width is not None else drive_file.width
         eff_height = height if height is not None else drive_file.height
@@ -256,8 +330,8 @@ class SqlBotRepository:
                     id, drive_file_id, filename, mime_type, photos_media_id, content_sha256,
                     size_bytes, width, height, duration_seconds, fps, orientation,
                     recorded_at, imported_at, status, drive_web_url, thumbnail_b64,
-                    drive_trashed, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    drive_trashed, updated_at, account_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -279,6 +353,7 @@ class SqlBotRepository:
                     thumbnail_b64,
                     1 if drive_file.trashed else 0,
                     now,
+                    clean_account_id,
                 ),
             )
             created = self.get_video_by_id(new_id)
@@ -308,6 +383,7 @@ class SqlBotRepository:
                 drive_web_url = COALESCE(?, drive_web_url),
                 thumbnail_b64 = COALESCE(?, thumbnail_b64),
                 drive_trashed = ?,
+                account_id = CASE WHEN account_id = '' THEN ? ELSE account_id END,
                 updated_at = ?
             WHERE id = ?
             """,  # noqa: S608
@@ -327,6 +403,7 @@ class SqlBotRepository:
                 drive_web_url,
                 thumbnail_b64,
                 1 if drive_file.trashed else 0,
+                clean_account_id,
                 now,
                 existing.id,
             ),
@@ -377,34 +454,56 @@ class SqlBotRepository:
             ),
         )
 
-    def list_queued_chronological(self, limit: int = DEFAULT_QUERY_LIMIT) -> list[VideoQueueItem]:
+    def list_queued_chronological(
+        self,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        *,
+        account_id: str | None = None,
+    ) -> list[VideoQueueItem]:
         """Liefert wartende Videos streng chronologisch nach Aufnahmedatum (ältestes zuerst)."""
-        res = self._executor.execute(
-            """
-            SELECT * FROM video_queue
-            WHERE status = ?
-            ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
-            LIMIT ?
-            """,
-            (VideoQueueStatus.QUEUED.value, int(limit)),
-        )
+        if account_id is not None:
+            res = self._executor.execute(
+                """
+                SELECT * FROM video_queue
+                WHERE status = ? AND account_id = ?
+                ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+                LIMIT ?
+                """,
+                (VideoQueueStatus.QUEUED.value, account_id, int(limit)),
+            )
+        else:
+            res = self._executor.execute(
+                """
+                SELECT * FROM video_queue
+                WHERE status = ?
+                ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+                LIMIT ?
+                """,
+                (VideoQueueStatus.QUEUED.value, int(limit)),
+            )
         return [row_to_video_queue_item(row) for row in res.rows]
 
     def list_videos(
         self,
         status: VideoQueueStatus | None = None,
         limit: int = DEFAULT_QUERY_LIMIT,
+        *,
+        account_id: str | None = None,
     ) -> list[VideoQueueItem]:
+        clauses: list[str] = []
+        params: list[object] = []
         if status is not None:
-            res = self._executor.execute(
-                "SELECT * FROM video_queue WHERE status = ? ORDER BY imported_at DESC LIMIT ?",
-                (status.value, int(limit)),
-            )
-        else:
-            res = self._executor.execute(
-                "SELECT * FROM video_queue ORDER BY imported_at DESC LIMIT ?",
-                (int(limit),),
-            )
+            clauses.append("status = ?")
+            params.append(status.value)
+        if account_id is not None:
+            clauses.append("account_id = ?")
+            params.append(account_id)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(int(limit))
+        res = self._executor.execute(
+            f"SELECT * FROM video_queue {where_sql} ORDER BY imported_at DESC LIMIT ?",  # noqa: S608
+            params,
+        )
         return [row_to_video_queue_item(row) for row in res.rows]
 
     def claim_video_for_upload(self, video_id: str, profile_name: str) -> bool:
@@ -513,9 +612,18 @@ class SqlBotRepository:
             ),
         )
 
-    def mark_missing_drive_videos_skipped(self, active_drive_ids: set[str]) -> int:
+    def mark_missing_drive_videos_skipped(
+        self,
+        active_drive_ids: set[str],
+        *,
+        account_id: str | None = None,
+    ) -> int:
         """Markiert lokal als `queued` geführte Videos, die in Drive nicht mehr existieren."""
-        queued = self.list_videos(status=VideoQueueStatus.QUEUED, limit=1000)
+        queued = self.list_videos(
+            status=VideoQueueStatus.QUEUED,
+            limit=1000,
+            account_id=account_id,
+        )
         skipped_count = 0
         for item in queued:
             if item.drive_file_id not in active_drive_ids:
@@ -535,8 +643,9 @@ class SqlBotRepository:
             INSERT INTO upload_runs (
                 run_id, started_at, finished_at, trigger_source, profile_name,
                 dry_run, status, scanned_count, eligible_count, uploaded_count,
-                skipped_count, failed_count, uploaded_video_ids_json, summary_message
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                skipped_count, failed_count, uploaded_video_ids_json, summary_message,
+                account_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(run_id) DO UPDATE SET
                 finished_at = excluded.finished_at,
                 status = excluded.status,
@@ -546,7 +655,8 @@ class SqlBotRepository:
                 skipped_count = excluded.skipped_count,
                 failed_count = excluded.failed_count,
                 uploaded_video_ids_json = excluded.uploaded_video_ids_json,
-                summary_message = excluded.summary_message
+                summary_message = excluded.summary_message,
+                account_id = COALESCE(NULLIF(excluded.account_id, ''), upload_runs.account_id)
             """,
             (
                 run.run_id,
@@ -563,14 +673,26 @@ class SqlBotRepository:
                 run.failed_count,
                 json.dumps(list(run.uploaded_video_ids)),
                 run.summary_message,
+                run.account_id,
             ),
         )
 
-    def list_upload_runs(self, limit: int = 50) -> list[UploadRunRecord]:
-        res = self._executor.execute(
-            "SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT ?",
-            (int(limit),),
-        )
+    def list_upload_runs(
+        self,
+        limit: int = 50,
+        *,
+        account_id: str | None = None,
+    ) -> list[UploadRunRecord]:
+        if account_id is not None:
+            res = self._executor.execute(
+                "SELECT * FROM upload_runs WHERE account_id = ? ORDER BY started_at DESC LIMIT ?",
+                (account_id, int(limit)),
+            )
+        else:
+            res = self._executor.execute(
+                "SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT ?",
+                (int(limit),),
+            )
         return [row_to_upload_run(row) for row in res.rows]
 
     def get_setting(self, key: str, default: str = "") -> str:
@@ -590,21 +712,48 @@ class SqlBotRepository:
             (key, value, utc_now_iso()),
         )
 
-    def load_runtime_settings(self, base: AppSettings) -> AppSettings:
-        """Lädt nicht-geheime Laufzeiteinstellungen aus `app_settings` über `base`."""
+    def set_account_setting(self, account_id: str, key: str, value: str) -> None:
+        """Speichert ein Laufzeit-Setting kontospezifisch (oder global bei leerer Konto-ID)."""
+        clean_id = (account_id or "").strip()
+        storage_key = (
+            f"acct:{clean_id}:{key}"
+            if clean_id and key in _ACCOUNT_SCOPED_SETTINGS
+            else key
+        )
+        self.set_setting(storage_key, value)
+
+    def load_runtime_settings(
+        self,
+        base: AppSettings,
+        *,
+        account_id: str | None = None,
+    ) -> AppSettings:
+        """Lädt nicht-geheime Laufzeiteinstellungen (pro Konto mit globalem Fallback)."""
         res = self._executor.execute("SELECT key, value FROM app_settings")
         if not res.rows:
             return base
 
         stored = {str(r["key"]): str(r["value"]) for r in res.rows}
+        clean_acct = (account_id or "").strip()
+
+        def _lookup_raw(key: str) -> str | None:
+            if clean_acct and key in _ACCOUNT_SCOPED_SETTINGS:
+                acct_key = f"acct:{clean_acct}:{key}"
+                if acct_key in stored:
+                    return stored[acct_key]
+                if key in _STRICT_ACCOUNT_ONLY_SETTINGS:
+                    return None
+            return stored.get(key)
 
         def _pick_str(key: str, fallback: str) -> str:
-            return stored[key].strip() if key in stored else fallback
+            raw = _lookup_raw(key)
+            return raw.strip() if raw is not None else fallback
 
         def _pick_bool(key: str, fallback: bool) -> bool:
-            if key not in stored:
+            raw_val = _lookup_raw(key)
+            if raw_val is None:
                 return fallback
-            raw = stored[key].strip().lower()
+            raw = raw_val.strip().lower()
             if raw in {"1", "true", "yes", "on"}:
                 return True
             if raw in {"0", "false", "no", "off"}:
@@ -612,10 +761,11 @@ class SqlBotRepository:
             return fallback
 
         def _pick_int(key: str, fallback: int) -> int:
-            if key not in stored:
+            raw_val = _lookup_raw(key)
+            if raw_val is None:
                 return fallback
             try:
-                return int(stored[key].strip())
+                return int(raw_val.strip())
             except ValueError:
                 return fallback
 
@@ -675,11 +825,23 @@ class SqlBotRepository:
             ),
         )
 
-    def save_runtime_settings(self, updates: Mapping[str, str]) -> None:
-        """Speichert nicht-geheime Laufzeiteinstellungen gebündelt in `app_settings`."""
+    def save_runtime_settings(
+        self,
+        updates: Mapping[str, str],
+        *,
+        account_id: str | None = None,
+    ) -> None:
+        """Speichert nicht-geheime Laufzeiteinstellungen gebündelt (optional kontospezifisch)."""
         if not updates:
             return
         now = utc_now_iso()
+        clean_acct = (account_id or "").strip()
+
+        def _storage_key(key: str) -> str:
+            if clean_acct and key in _ACCOUNT_SCOPED_SETTINGS:
+                return f"acct:{clean_acct}:{key}"
+            return key
+
         statements = [
             (
                 """
@@ -687,7 +849,7 @@ class SqlBotRepository:
                 VALUES (?, ?, ?)
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
                 """,
-                (str(key), str(value), now),
+                (_storage_key(str(key)), str(value), now),
             )
             for key, value in updates.items()
         ]
@@ -863,12 +1025,92 @@ class SqlBotRepository:
         clean_id = account_id.strip()
         if not clean_id:
             return
+        self.revoke_web_sessions_for_account(clean_id)
         self._executor.execute("DELETE FROM google_accounts WHERE account_id = ?", (clean_id,))
-        if self.get_active_google_account() is None:
-            return
         remaining = self.list_google_accounts()
         if remaining and not any(acc.is_active for acc in remaining):
             self.set_active_google_account(remaining[0].account_id)
+
+    # --- Persistente Browser-Sessions (`web_sessions`) ---
+
+    def create_web_session(
+        self,
+        *,
+        session_id: str,
+        account_id: str,
+        ttl_seconds: int = WEB_SESSION_TTL_SECONDS,
+    ) -> WebSessionRecord:
+        """Erstellt eine serverseitige Web-Session und bereinigt abgelaufene Einträge."""
+        now_dt = datetime.now(UTC).replace(microsecond=0)
+        expires_dt = now_dt + timedelta(seconds=max(60, int(ttl_seconds)))
+        now_iso = now_dt.isoformat()
+        expires_iso = expires_dt.isoformat()
+        self._executor.execute_batch(
+            [
+                ("DELETE FROM web_sessions WHERE expires_at <= ?", (now_iso,)),
+                (
+                    """
+                    INSERT INTO web_sessions (session_id, account_id, created_at, expires_at, revoked)
+                    VALUES (?, ?, ?, ?, 0)
+                    """,
+                    (session_id, account_id, now_iso, expires_iso),
+                ),
+            ]
+        )
+        return WebSessionRecord(
+            session_id=session_id,
+            account_id=account_id,
+            created_at=now_iso,
+            expires_at=expires_iso,
+            revoked=False,
+        )
+
+    def get_valid_web_session(self, session_id: str) -> WebSessionRecord | None:
+        """Liefert eine aktive, nicht widerrufene und nicht abgelaufene Web-Session."""
+        clean_id = (session_id or "").strip()
+        if not clean_id:
+            return None
+        res = self._executor.execute(
+            "SELECT * FROM web_sessions WHERE session_id = ? AND revoked = 0 LIMIT 1",
+            (clean_id,),
+        )
+        if not res.rows:
+            return None
+        record = row_to_web_session(res.rows[0])
+        if record.expires_at <= utc_now_iso():
+            return None
+        return record
+
+    def update_web_session_account(self, session_id: str, account_id: str) -> None:
+        """Aktualisiert das aktive Konto einer bestehenden Web-Session nach Konto-Umschaltung."""
+        clean_sid = (session_id or "").strip()
+        clean_aid = (account_id or "").strip()
+        if not clean_sid or not clean_aid:
+            return
+        self._executor.execute(
+            "UPDATE web_sessions SET account_id = ? WHERE session_id = ? AND revoked = 0",
+            (clean_aid, clean_sid),
+        )
+
+    def revoke_web_session(self, session_id: str) -> None:
+        """Widerruft eine Browser-Session beim expliziten Abmelden serverseitig."""
+        clean_sid = (session_id or "").strip()
+        if not clean_sid:
+            return
+        self._executor.execute(
+            "UPDATE web_sessions SET revoked = 1 WHERE session_id = ?",
+            (clean_sid,),
+        )
+
+    def revoke_web_sessions_for_account(self, account_id: str) -> None:
+        """Widerruft alle Browser-Sessions eines getrennten Google-Kontos."""
+        clean_aid = (account_id or "").strip()
+        if not clean_aid:
+            return
+        self._executor.execute(
+            "UPDATE web_sessions SET revoked = 1 WHERE account_id = ?",
+            (clean_aid,),
+        )
 
 
 def create_repository(settings: AppSettings) -> SqlBotRepository:

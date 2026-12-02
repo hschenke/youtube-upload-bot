@@ -1,6 +1,6 @@
 # 🎬 YouTube-Upload-Bot
 
-Autonomer YouTube-Upload-Bot: Videos bequem über den **Google Photos Picker** (oder direkt vom Rechner) auswählen → **chronologisch nach Aufnahmedatum** in die **Queue** legen → **Gemini AI** erzeugt automatisch Titel, Beschreibung & Hashtags → täglicher Upload des ältesten Videos zur in der Web-App konfigurierten Uhrzeit (**Hochkant ≤ 180 s automatisch als YouTube Short**, Querformat ohne Einschränkungen).
+Autonomer Multi-Account YouTube-Upload-Bot: Videos bequem über den **Google Photos Picker** (oder direkt vom Rechner) auswählen – auch **kontoübergreifend** aus Google Fotos eines anderen Kontos → **chronologisch nach Aufnahmedatum** in der eigenen Konto-Queue ablegen → **Gemini AI** erzeugt automatisch Titel, Beschreibung & Hashtags → täglicher Upload des ältesten Videos zur für den jeweiligen Kanal konfigurierten Uhrzeit (**Hochkant ≤ 180 s automatisch als YouTube Short**, Querformat ohne Einschränkungen).
 
 Nach erfolgreichem Upload wird die temporäre Kopie im **Google Drive Staging-Ordner** automatisch in den Papierkorb verschoben (das Original bleibt sicher in Google Fotos).
 
@@ -9,15 +9,16 @@ Nach erfolgreichem Upload wird die temporäre Kopie im **Google Drive Staging-Or
 ## 🏗️ Architektur (100 % Remote + Multi-Account Web-OAuth)
 
 ```text
-Streamlit Cloud Web-App (Public Repo, inkl. packages.txt -> ffmpeg)
-   ├─► Minimalistischer Google Web-OAuth Login (PKCE + AES-256-GCM Token in Turso)
-   ├─► 3 klare Seiten: 🎬 Queue (Startseite) • 📺 Historie • ⚙️ Settings
-   ├─► Google Photos Picker & PC-Upload -> automatische Übernahme in chronologische Queue
+Streamlit Cloud Web-App (Desktop & Mobile-First Top-Bar)
+   ├─► Verschlüsseltes 30-Tage-Browser-Cookie (AES-256-GCM + Server-Session in Turso)
+   ├─► Top-Bar Account-Switcher (isoliert Queue, Historie, Drive-Ordner & Zeitplan je Kanal)
+   ├─► 3 klare Tabs: 🎬 Queue (Startseite) • 📺 Historie • ⚙️ Settings
+   ├─► Cross-Account Google Photos Picker & PC-Upload -> eigene chronologische Queue
    ├─► Queue-Karten mit Video-Thumbnail, Aufnahme-Datum & Drive-Videolink
-   └─► Uhrzeit-Zeitplan & Non-Secret Settings zentral in Turso DB
+   └─► Zeitplan & Non-Secret Settings je Google-Konto in Turso DB
 
-GitHub Actions Cron (alle 30 Min :10/:40 -> prüft DB-Zeitplan via --check-due)
-   ├─► Lädt zur konfigurierten Tageszeit das älteste Queue-Video hoch
+GitHub Actions Cron (alle 30 Min :10/:40 -> prüft Zeitplan aller Konten via --check-due)
+   ├─► Lädt je Kanal zur konfigurierten Tageszeit das älteste Queue-Video hoch
    ├─► ffprobe (Rotation-aware Hochkant/Querformat) + Thumbnail-Extraktion
    ├─► Gemini Interactions API + Files API (100 % automatische Metadaten)
    ├─► YouTube Data API v3 (Short bei Hochkant ≤180s, sonst Standard-Video)
@@ -50,12 +51,12 @@ GitHub Actions Cron (alle 30 Min :10/:40 -> prüft DB-Zeitplan via --check-due)
 Ausschließlich diese **7 Secrets** werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`.
 
-Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`) stellst du bequem in der Web-App unter **⚙️ Settings** ein – sie landen zentral in der Datenbank.
+Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`) stellst du bequem pro Konto in der Web-App unter **⚙️ Settings** ein – sie landen zentral in der Datenbank.
 
 ### 4. Nutzung im Alltag
-1. Web-App öffnen und mit **🔐 Mit Google anmelden** einloggen.
-2. Auf **🎬 Queue** oben über **📸 Google Fotos** oder **💻 Vom Rechner** Videos auswählen – sie landen automatisch chronologisch sortiert (ältestes zuerst) mit Thumbnail und Link in der Queue.
-3. Unter **⚙️ Settings** gewünschte tägliche Auto-Upload-Uhrzeit festlegen – oder in der Queue jederzeit **🚀 Nächstes Video jetzt hochladen** / **🧪 Testlauf (Dry-Run)** klicken.
+1. Web-App öffnen und mit **🔐 Mit Google anmelden** einloggen (dieser Browser bleibt per verschlüsseltem 30-Tage-Cookie automatisch angemeldet, bis du auf **🚪 Abmelden** klickst).
+2. Weitere Kanäle/Konten unter **⚙️ Settings → 🔗 Weiteres Google-Konto verbinden** hinzufügen und oben in der Top-Bar jederzeit umschalten – jedes Konto hat seine eigene Queue, Historie, Drive-Ablage und Uhrzeit.
+3. Auf **🎬 Queue** oben Videos vom eigenen oder einem anderen verbundenen Google-Konto in Google Fotos wählen (oder vom Rechner hochladen) – sie landen automatisch chronologisch sortiert (ältestes zuerst) in der aktiven Queue.
 
 ---
 

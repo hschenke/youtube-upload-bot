@@ -1,7 +1,8 @@
-"""Hauptansicht: Schneller Video-Import, chronologische Queue, Vorschau & Auto-Upload."""
+"""Hauptansicht: Multi-Account Queue, Cross-Account Picker, Vorschau & Auto-Upload."""
 
 from __future__ import annotations
 
+import html
 import tempfile
 from pathlib import Path
 
@@ -11,7 +12,12 @@ from src.config.constants import DRIVE_WEB_URL_TEMPLATE
 from src.config.settings import AppSettings
 from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
 from src.domain.exceptions import BotError
-from src.domain.models import PickerSelectionResult, PickerSessionInfo, VideoQueueItem
+from src.domain.models import (
+    GoogleAccountRecord,
+    PickerSelectionResult,
+    PickerSessionInfo,
+    VideoQueueItem,
+)
 from src.integrations.drive_staging import GoogleDriveStagingClient
 from src.integrations.photos_picker import GooglePhotosPickerClient
 from src.media.probe import (
@@ -63,6 +69,11 @@ def _render_flash_banner() -> None:
         st.error(msg)
 
 
+def _account_label(account: GoogleAccountRecord) -> str:
+    channel = (account.youtube_channel_title or "").strip()
+    return f"{channel} ({account.email})" if channel else account.email
+
+
 def _format_import_summary_text(
     summary: ImportSummary,
     ignored_non_videos: int = 0,
@@ -78,8 +89,10 @@ def _format_import_summary_text(
         parts.append(f"{summary.failed_count} Fehler beim Import")
 
     text = " • ".join(parts) if parts else "Keine neuen Videos übernommen."
-    level = "success" if summary.imported_count > 0 and summary.failed_count == 0 else (
-        "warning" if summary.failed_count == 0 else "error"
+    level = (
+        "success"
+        if summary.imported_count > 0 and summary.failed_count == 0
+        else ("warning" if summary.failed_count == 0 else "error")
     )
     return level, text
 
@@ -88,7 +101,10 @@ def _complete_picker_import(
     settings: AppSettings,
     repository: SqlBotRepository,
     picker: GooglePhotosPickerClient,
+    *,
     session_id: str,
+    target_account_id: str,
+    picker_account_id: str,
     selection: PickerSelectionResult,
 ) -> None:
     if not selection.videos:
@@ -111,7 +127,13 @@ def _complete_picker_import(
             text=f"Importiere {step_idx}/{total}: {filename}",
         )
 
-    pipeline = UploadPipelineService(settings, repository, picker_client=picker)
+    pipeline = UploadPipelineService(
+        settings,
+        repository,
+        account_id=target_account_id,
+        picker_account_id=picker_account_id,
+        picker_client=picker,
+    )
     summary = pipeline.import_picked_videos(
         session_id,
         selection.videos,
@@ -124,19 +146,54 @@ def _complete_picker_import(
     st.rerun(scope="app")
 
 
+def _read_active_picker_state(current_account: GoogleAccountRecord) -> dict[str, object] | None:
+    raw = st.session_state.get(_PICKER_SESSION_KEY)
+    if isinstance(raw, dict):
+        if raw.get("target_account_id") == current_account.account_id and isinstance(
+            raw.get("session"), PickerSessionInfo
+        ):
+            return raw
+        st.session_state.pop(_PICKER_SESSION_KEY, None)
+    elif isinstance(raw, PickerSessionInfo):
+        st.session_state.pop(_PICKER_SESSION_KEY, None)
+    return None
+
+
 def _render_google_photos_importer(
     settings: AppSettings,
     repository: SqlBotRepository,
-    picker: GooglePhotosPickerClient,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
 ) -> None:
     st.caption(
         "💡 Tipp: Im Google-Fotos-Fenster oben **Videos** eingeben und **Fertig** klicken – "
         "danach landen alle gewählten Videos automatisch chronologisch in der Queue."
     )
-    session_info: PickerSessionInfo | None = st.session_state.get(_PICKER_SESSION_KEY)
+    account_map = {acc.account_id: acc for acc in accounts}
+    account_map.setdefault(current_account.account_id, current_account)
+    picker_state = _read_active_picker_state(current_account)
 
-    if session_info is None:
-        col_max, col_btn = st.columns([1.0, 2.8], vertical_alignment="bottom")
+    if picker_state is None:
+        account_ids = [acc.account_id for acc in accounts] or [current_account.account_id]
+        default_idx = (
+            account_ids.index(current_account.account_id)
+            if current_account.account_id in account_ids
+            else 0
+        )
+
+        if len(account_ids) > 1:
+            col_src, col_max, col_btn = st.columns([1.8, 0.9, 1.8], vertical_alignment="bottom")
+            source_account_id = col_src.selectbox(
+                "Google-Fotos-Quelle",
+                options=account_ids,
+                index=default_idx,
+                format_func=lambda aid: _account_label(account_map[aid]),
+                key=f"ytbot_picker_source_{current_account.account_id}",
+            )
+        else:
+            source_account_id = current_account.account_id
+            col_max, col_btn = st.columns([1.0, 2.8], vertical_alignment="bottom")
+
         max_items = col_max.number_input(
             "Max. Videos",
             min_value=1,
@@ -145,20 +202,57 @@ def _render_google_photos_importer(
             key="ytbot_picker_max_items",
         )
         start_clicked = col_btn.button(
-            "📸 Google Fotos öffnen / neue Auswahl",
+            "📸 Google Fotos wählen",
             type="primary",
-            use_container_width=True,
+            width="stretch",
         )
+
+        if source_account_id != current_account.account_id:
+            src_lbl = html.escape(_account_label(account_map[source_account_id]))
+            tgt_lbl = html.escape(_account_label(current_account))
+            st.markdown(
+                f'<div class="ytbot-cross-badge">🔀 Cross-Account: Fotos aus <b>{src_lbl}</b> → Queue von <b>{tgt_lbl}</b></div>',
+                unsafe_allow_html=True,
+            )
+
         status_box = st.container()
         if start_clicked:
+            source_creds = GoogleOAuthCredentialProvider(
+                settings,
+                repository=repository,
+                account_id=source_account_id,
+            )
+            picker = GooglePhotosPickerClient(source_creds)
             with status_box, st.spinner("Starte Google-Fotos-Auswahl..."):
                 try:
                     new_session = picker.create_session(max_item_count=int(max_items))
-                    st.session_state[_PICKER_SESSION_KEY] = new_session
+                    st.session_state[_PICKER_SESSION_KEY] = {
+                        "session": new_session,
+                        "source_account_id": source_account_id,
+                        "source_label": _account_label(account_map[source_account_id]),
+                        "target_account_id": current_account.account_id,
+                    }
                     st.rerun()
                 except BotError as exc:
                     st.error(f"Google-Fotos-Session fehlgeschlagen: {exc}")
         return
+
+    session_info: PickerSessionInfo = picker_state["session"]  # type: ignore[assignment]
+    source_account_id = str(picker_state["source_account_id"])
+    source_label = str(picker_state["source_label"])
+    picker = GooglePhotosPickerClient(
+        GoogleOAuthCredentialProvider(
+            settings,
+            repository=repository,
+            account_id=source_account_id,
+        )
+    )
+
+    if source_account_id != current_account.account_id:
+        st.markdown(
+            f'<div class="ytbot-cross-badge">🔀 Cross-Account aktiv: Fotos aus <b>{html.escape(source_label)}</b> → Queue von <b>{html.escape(_account_label(current_account))}</b></div>',
+            unsafe_allow_html=True,
+        )
 
     safe_autoclose = validate_picker_open_url(session_info.autoclose_picker_uri)
     col_open, col_cancel = st.columns([2.8, 1.0], vertical_alignment="center")
@@ -171,9 +265,9 @@ def _render_google_photos_importer(
                 "🔗 Google Fotos öffnen & Videos wählen",
                 safe_autoclose,
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             )
-    cancel_clicked = col_cancel.button("✖️ Abbrechen", use_container_width=True)
+    cancel_clicked = col_cancel.button("✖️ Abbrechen", width="stretch")
 
     status_box = st.container()
     if link_invalid:
@@ -189,20 +283,34 @@ def _render_google_photos_importer(
             status = picker.get_session(session_info.session_id)
             if status.media_items_set:
                 selection = picker.list_selection(session_info.session_id)
-                _complete_picker_import(settings, repository, picker, session_info.session_id, selection)
+                _complete_picker_import(
+                    settings,
+                    repository,
+                    picker,
+                    session_id=session_info.session_id,
+                    target_account_id=current_account.account_id,
+                    picker_account_id=source_account_id,
+                    selection=selection,
+                )
                 return
         except BotError as exc:
             st.error(f"Statusabfrage fehlgeschlagen: {exc}")
             return
 
         st.info("⏳ Warte auf **Fertig** in Google Fotos (übernimmt Videos danach automatisch alle 3s)…")
-        if st.button("🔄 Auswahl jetzt prüfen & übernehmen", use_container_width=True):
+        if st.button("🔄 Auswahl jetzt prüfen & übernehmen", width="stretch"):
             try:
                 status = picker.get_session(session_info.session_id)
                 if status.media_items_set:
                     selection = picker.list_selection(session_info.session_id)
                     _complete_picker_import(
-                        settings, repository, picker, session_info.session_id, selection
+                        settings,
+                        repository,
+                        picker,
+                        session_id=session_info.session_id,
+                        target_account_id=current_account.account_id,
+                        picker_account_id=source_account_id,
+                        selection=selection,
                     )
                 else:
                     st.toast("In Google Fotos noch nicht auf 'Fertig' geklickt.")
@@ -216,14 +324,14 @@ def _render_google_photos_importer(
 def _render_pc_uploader(
     settings: AppSettings,
     repository: SqlBotRepository,
-    creds: GoogleOAuthCredentialProvider,
+    current_account: GoogleAccountRecord,
 ) -> None:
     nonce = int(st.session_state.get(_PC_UPLOADER_NONCE_KEY) or 0)
     uploaded_files = st.file_uploader(
         "Videos vom Rechner auswählen (MP4, MOV, M4V, WEBM)",
         type=["mp4", "mov", "m4v", "webm"],
         accept_multiple_files=True,
-        key=f"ytbot_pc_files_{nonce}",
+        key=f"ytbot_pc_files_{current_account.account_id}_{nonce}",
     )
     if not uploaded_files:
         return
@@ -231,7 +339,7 @@ def _render_pc_uploader(
     submit_clicked = st.button(
         f"⬆️ {len(uploaded_files)} Video(s) in Queue legen",
         type="primary",
-        use_container_width=True,
+        width="stretch",
     )
     status_box = st.container()
     if not submit_clicked:
@@ -239,6 +347,11 @@ def _render_pc_uploader(
 
     with status_box:
         try:
+            creds = GoogleOAuthCredentialProvider(
+                settings,
+                repository=repository,
+                account_id=current_account.account_id,
+            )
             drive = GoogleDriveStagingClient(
                 creds,
                 folder_id=settings.drive_staging_folder_id,
@@ -257,7 +370,10 @@ def _render_pc_uploader(
                     target = get_safe_filepath(Path(tmp_dir), safe_name)
                     target.write_bytes(file_obj.getbuffer())
                     sha256_hex = compute_file_sha256(target)
-                    if repository.is_already_uploaded(content_sha256=sha256_hex):
+                    if repository.is_already_uploaded(
+                        content_sha256=sha256_hex,
+                        account_id=current_account.account_id,
+                    ):
                         skipped += 1
                         continue
                     try:
@@ -274,6 +390,7 @@ def _render_pc_uploader(
                     )
                     repository.upsert_staged_video(
                         drive_file,
+                        account_id=current_account.account_id,
                         width=probe_res.display_width if probe_res else None,
                         height=probe_res.display_height if probe_res else None,
                         duration_seconds=probe_res.duration_seconds if probe_res else None,
@@ -297,38 +414,38 @@ def _render_pc_uploader(
 def _render_add_videos_card(
     settings: AppSettings,
     repository: SqlBotRepository,
-    creds: GoogleOAuthCredentialProvider,
-    has_account: bool,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
 ) -> None:
     with st.container(border=True):
         st.subheader("➕ Videos hinzufügen")
-        if not has_account:
-            st.warning("Bitte unter **⚙️ Settings** zuerst ein Google-Konto verbinden.")
-            return
 
-        source = st.radio(
+        source = st.segmented_control(
             "Video-Quelle",
             options=["📸 Google Fotos", "💻 Vom Rechner"],
-            horizontal=True,
+            default="📸 Google Fotos",
+            selection_mode="single",
+            required=True,
             key=_QUEUE_SOURCE_KEY,
             label_visibility="collapsed",
+            width="stretch",
         )
         if source == "📸 Google Fotos":
-            picker = GooglePhotosPickerClient(creds)
-            _render_google_photos_importer(settings, repository, picker)
+            _render_google_photos_importer(settings, repository, current_account, accounts)
         else:
-            _render_pc_uploader(settings, repository, creds)
+            _render_pc_uploader(settings, repository, current_account)
 
 
 def _render_controls_card(
     settings: AppSettings,
     repository: SqlBotRepository,
-    has_account: bool,
+    current_account: GoogleAccountRecord,
 ) -> None:
     with st.container(border=True):
         st.subheader("⏱️ Automatischer Upload & Steuerung")
 
         today_local = get_local_today_str(settings)
+        channel_lbl = _account_label(current_account)
         if settings.auto_upload_enabled:
             ran_note = (
                 f" • ✅ Heute ({today_local}) bereits gelaufen"
@@ -336,31 +453,28 @@ def _render_controls_card(
                 else ""
             )
             st.caption(
-                f"⏰ Täglich ab **{settings.daily_upload_time} Uhr** ({settings.schedule_timezone}) "
-                f"— lädt automatisch das älteste Video (Hochkant ≤ 180s als Short, "
-                f"Querformat ohne Einschränkungen){ran_note}."
+                f"📺 **{channel_lbl}** • ⏰ Täglich ab **{settings.daily_upload_time} Uhr** "
+                f"({settings.schedule_timezone}) — ältestes Video zuerst "
+                f"(Hochkant ≤ 180s als Short, Querformat ohne Einschränkungen){ran_note}."
             )
         else:
             st.caption(
-                "⏸️ Automatischer täglicher Upload ist pausiert (unter **⚙️ Settings** aktivierbar)."
+                f"📺 **{channel_lbl}** • ⏸️ Automatischer Upload ist pausiert (unter **⚙️ Settings** aktivierbar)."
             )
 
         col_live, col_dry, col_sync = st.columns(3, vertical_alignment="center")
         live_clicked = col_live.button(
             "🚀 Nächstes Video jetzt hochladen",
             type="primary",
-            use_container_width=True,
-            disabled=not has_account,
+            width="stretch",
         )
         dry_clicked = col_dry.button(
             "🧪 Testlauf (Dry-Run)",
-            use_container_width=True,
-            disabled=not has_account,
+            width="stretch",
         )
         sync_clicked = col_sync.button(
             "🔄 Drive syncen",
-            use_container_width=True,
-            disabled=not has_account,
+            width="stretch",
         )
 
         # Status & Spinner IMMER über die gesamte Breite unterhalb der Button-Zeile ausgeben.
@@ -369,7 +483,11 @@ def _render_controls_card(
         if sync_clicked:
             with status_area, st.spinner("Synchronisiere Google Drive Staging-Ordner..."):
                 try:
-                    scanned, missing = UploadPipelineService(settings, repository).sync_drive_queue()
+                    scanned, missing = UploadPipelineService(
+                        settings,
+                        repository,
+                        account_id=current_account.account_id,
+                    ).sync_drive_queue()
                     _set_flash(
                         "success",
                         f"Drive-Sync OK: {scanned} Video(s) in Drive, {missing} fehlende bereinigt.",
@@ -385,7 +503,11 @@ def _render_controls_card(
                     else "Lade nächstes Video mit KI-Metadaten auf YouTube hoch..."
                 )
                 with st.spinner(spinner_text):
-                    run = UploadPipelineService(settings, repository).run_scheduled_upload(
+                    run = UploadPipelineService(
+                        settings,
+                        repository,
+                        account_id=current_account.account_id,
+                    ).run_scheduled_upload(
                         dry_run=dry_clicked,
                         trigger_source=TriggerSource.STREAMLIT,
                     )
@@ -401,7 +523,7 @@ def _render_controls_card(
                     st.rerun()
 
 
-def _render_queue_item_card(video: VideoQueueItem, position: int) -> tuple[bool, bool]:
+def _render_queue_item_card(video: VideoQueueItem, position: int) -> bool:
     """Rendert ein Queue-Video mit Thumbnail, Link & Aktionen ohne Status im Column-Layout."""
     with st.container(border=True):
         col_thumb, col_info, col_actions = st.columns(
@@ -411,13 +533,16 @@ def _render_queue_item_card(video: VideoQueueItem, position: int) -> tuple[bool,
         with col_thumb:
             thumb_bytes = decode_thumbnail_bytes(video.thumbnail_b64)
             if thumb_bytes:
-                st.image(thumb_bytes, use_container_width=True)
+                st.image(thumb_bytes, width="stretch")
             else:
                 st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
 
         with col_info:
             if position == 1:
-                st.markdown('<span class="ytbot-next-badge">🔥 #1 — Als Nächstes dran</span>', unsafe_allow_html=True)
+                st.markdown(
+                    '<span class="ytbot-next-badge">🔥 #1 — Als Nächstes dran</span>',
+                    unsafe_allow_html=True,
+                )
             else:
                 st.caption(f"**#{position}** in der Warteschlange")
 
@@ -435,26 +560,34 @@ def _render_queue_item_card(video: VideoQueueItem, position: int) -> tuple[bool,
             drive_url = sanitize_display_url(
                 video.drive_web_url or DRIVE_WEB_URL_TEMPLATE.format(file_id=video.drive_file_id)
             )
-            st.link_button("▶️ Video öffnen", drive_url, use_container_width=True)
+            st.link_button("▶️ Video öffnen", drive_url, width="stretch")
             skip_clicked = st.button(
                 "⏭️ Überspringen",
                 key=f"q_skip_{video.id}",
-                use_container_width=True,
+                width="stretch",
             )
-    return skip_clicked, False
+    return skip_clicked
 
 
-def _render_queue_list_card(repository: SqlBotRepository) -> None:
-    queued = repository.list_queued_chronological(limit=200)
+def _render_queue_list_card(
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+) -> None:
+    queued = repository.list_queued_chronological(
+        limit=200,
+        account_id=current_account.account_id,
+    )
     st.subheader(f"📋 Warteschlange ({len(queued)}) — ältestes Video zuerst")
 
     if not queued:
-        st.info("Keine Videos in der Warteschlange. Oben Videos aus Google Fotos oder vom Rechner hinzufügen.")
+        st.info(
+            f"Keine Videos in der Warteschlange von **{_account_label(current_account)}**. "
+            "Oben Videos aus Google Fotos oder vom Rechner hinzufügen."
+        )
     else:
         skip_target: VideoQueueItem | None = None
         for idx, video in enumerate(queued, start=1):
-            skip_clicked, _ = _render_queue_item_card(video, idx)
-            if skip_clicked:
+            if _render_queue_item_card(video, idx):
                 skip_target = video
 
         if skip_target is not None:
@@ -462,8 +595,16 @@ def _render_queue_list_card(repository: SqlBotRepository) -> None:
             _set_flash("info", f"'{skip_target.filename}' wurde übersprungen.")
             st.rerun()
 
-    skipped = repository.list_videos(status=VideoQueueStatus.SKIPPED, limit=50)
-    failed = repository.list_videos(status=VideoQueueStatus.FAILED, limit=50)
+    skipped = repository.list_videos(
+        status=VideoQueueStatus.SKIPPED,
+        limit=50,
+        account_id=current_account.account_id,
+    )
+    failed = repository.list_videos(
+        status=VideoQueueStatus.FAILED,
+        limit=50,
+        account_id=current_account.account_id,
+    )
     inactive = [*failed, *skipped]
     if not inactive:
         return
@@ -477,7 +618,7 @@ def _render_queue_list_card(repository: SqlBotRepository) -> None:
                 f"{format_status_badge(item.status)} • **{item.filename}** "
                 f"(Aufnahme: {format_recorded_at(item.recorded_at)}){hint}"
             )
-            if c2.button("🔁 Wieder in Queue", key=f"q_req_{item.id}", use_container_width=True):
+            if c2.button("🔁 Wieder in Queue", key=f"q_req_{item.id}", width="stretch"):
                 requeue_target = item
 
         if requeue_target is not None:
@@ -490,13 +631,13 @@ def _render_queue_list_card(repository: SqlBotRepository) -> None:
             st.rerun()
 
 
-def render_queue_view(settings: AppSettings, repository: SqlBotRepository) -> None:
-    st.header("🎬 Video-Queue")
+def render_queue_view(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
+) -> None:
     _render_flash_banner()
-
-    creds = GoogleOAuthCredentialProvider(settings, repository=repository)
-    has_account = creds.has_connected_account()
-
-    _render_add_videos_card(settings, repository, creds, has_account)
-    _render_controls_card(settings, repository, has_account)
-    _render_queue_list_card(repository)
+    _render_add_videos_card(settings, repository, current_account, accounts)
+    _render_controls_card(settings, repository, current_account)
+    _render_queue_list_card(repository, current_account)

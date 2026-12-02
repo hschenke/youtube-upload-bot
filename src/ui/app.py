@@ -1,4 +1,4 @@
-"""Haupt-Controller der Streamlit Web-App (reine Präsentationsschicht mit Resource-Caching)."""
+"""Haupt-Controller der Streamlit Web-App (Top-Bar-Navigation, Account-Switcher & Cookies)."""
 
 from __future__ import annotations
 
@@ -7,11 +7,14 @@ import streamlit as st
 from src.__version__ import __version__
 from src.config.settings import AppSettings, load_app_settings
 from src.domain.exceptions import GoogleAuthError
+from src.domain.models import GoogleAccountRecord
 from src.security.google_oauth import GoogleWebOAuthFlow
+from src.security.web_session import issue_web_session_cookie
 from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
+from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
 from src.ui.state import (
-    get_cached_active_account,
+    get_cached_google_accounts,
     get_cached_runtime_settings,
     invalidate_app_cache,
 )
@@ -21,15 +24,27 @@ from src.ui.views.queue_view import render_queue_view
 from src.ui.views.settings_view import render_settings_view
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
+_WEB_SESSION_ID_KEY = "ytbot_web_session_id"
+_JUST_LOGGED_OUT_KEY = "ytbot_just_logged_out"
 _OAUTH_FLASH_KEY = "ytbot_oauth_flash"
 _OAUTH_NEXT_VIEW_KEY = "ytbot_oauth_next_view"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
+_NAV_STATE_KEY = "ytbot_nav_tabs"
+
+_NAV_PAGES = ("🎬 Queue", "📺 Historie", "⚙️ Settings")
 
 
 @st.cache_resource
 def _get_shared_repository(base_settings: AppSettings) -> SqlBotRepository:
     """Hält die Datenbankverbindung (inkl. Turso Keep-Alive) pro Prozess warm."""
     return create_repository(base_settings)
+
+
+def _format_account_option(account: GoogleAccountRecord) -> str:
+    channel = (account.youtube_channel_title or "").strip()
+    if channel:
+        return f"📺 {channel} • {account.email}"
+    return f"👤 {account.email}"
 
 
 def _handle_google_oauth_callback(settings: AppSettings, repository: SqlBotRepository) -> None:
@@ -54,7 +69,18 @@ def _handle_google_oauth_callback(settings: AppSettings, repository: SqlBotRepos
         )
         invalidate_app_cache()
         st.session_state[_LOGGED_IN_ACCOUNT_KEY] = account.account_id
+        st.session_state.pop(_JUST_LOGGED_OUT_KEY, None)
         st.session_state.pop(_LOGIN_AUTH_URL_KEY, None)
+        st.session_state.pop("ytbot_queue_picker_session", None)
+
+        session_id, cookie_token = issue_web_session_cookie(
+            settings,
+            repository,
+            account.account_id,
+        )
+        st.session_state[_WEB_SESSION_ID_KEY] = session_id
+        queue_cookie_set(cookie_token)
+
         if next_view:
             st.session_state[_OAUTH_NEXT_VIEW_KEY] = next_view
         st.session_state[_OAUTH_FLASH_KEY] = ("toast", f"Angemeldet als {account.email}")
@@ -73,19 +99,98 @@ def _handle_google_oauth_callback(settings: AppSettings, repository: SqlBotRepos
     st.rerun()
 
 
+def _resolve_initial_nav_page() -> None:
+    next_view = str(st.session_state.pop(_OAUTH_NEXT_VIEW_KEY, "") or "").strip()
+    query_view = str(st.query_params.get("view", "")).strip()
+    target_view = next_view or query_view
+    if target_view == "history":
+        st.session_state[_NAV_STATE_KEY] = "📺 Historie"
+    elif target_view == "settings":
+        st.session_state[_NAV_STATE_KEY] = "⚙️ Settings"
+    elif _NAV_STATE_KEY not in st.session_state or st.session_state[_NAV_STATE_KEY] not in _NAV_PAGES:
+        st.session_state[_NAV_STATE_KEY] = "🎬 Queue"
+
+
+def _render_top_shell(
+    global_settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
+) -> str:
+    col_brand, col_switcher, col_logout = st.columns(
+        [1.8, 2.5, 0.9],
+        vertical_alignment="center",
+    )
+    col_brand.markdown(
+        f'<div class="ytbot-brand">🎬 YouTube-Upload-Bot <span class="ytbot-ver">v{__version__}</span></div>',
+        unsafe_allow_html=True,
+    )
+
+    account_ids = [acc.account_id for acc in accounts] or [current_account.account_id]
+    account_map = {acc.account_id: acc for acc in accounts}
+    account_map.setdefault(current_account.account_id, current_account)
+    current_idx = (
+        account_ids.index(current_account.account_id)
+        if current_account.account_id in account_ids
+        else 0
+    )
+
+    selected_account_id = col_switcher.selectbox(
+        "Aktives Konto",
+        options=account_ids,
+        index=current_idx,
+        format_func=lambda aid: _format_account_option(account_map[aid]),
+        label_visibility="collapsed",
+        key=f"ytbot_account_switcher_{current_account.account_id}",
+    )
+    logout_clicked = col_logout.button(
+        "🚪 Abmelden",
+        width="stretch",
+        key="ytbot_top_logout_btn",
+    )
+
+    if logout_clicked:
+        clear_google_login_session(repository, settings=global_settings)
+        invalidate_app_cache()
+        st.rerun()
+
+    if selected_account_id != current_account.account_id:
+        st.session_state[_LOGGED_IN_ACCOUNT_KEY] = selected_account_id
+        session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
+        if session_id:
+            repository.update_web_session_account(session_id, selected_account_id)
+        repository.set_active_google_account(selected_account_id)
+        st.session_state.pop("ytbot_queue_picker_session", None)
+        invalidate_app_cache()
+        st.rerun()
+
+    _resolve_initial_nav_page()
+    selected_page = st.segmented_control(
+        "Navigation",
+        options=list(_NAV_PAGES),
+        selection_mode="single",
+        required=True,
+        label_visibility="collapsed",
+        width="stretch",
+        key=_NAV_STATE_KEY,
+    )
+    return str(selected_page or "🎬 Queue")
+
+
 def run_streamlit_app() -> None:
-    """Initialisiert Seite, OAuth-Callback, Google-Login, Navigation und Teilansicht."""
+    """Initialisiert Seite, OAuth-Callback, Cookie-Login, Top-Navigation und Teilansicht."""
     st.set_page_config(
         page_title="YouTube-Upload-Bot",
         page_icon="🎬",
         layout="wide",
+        initial_sidebar_state="collapsed",
     )
     inject_global_styles()
 
     base_settings = load_app_settings()
     repository = _get_shared_repository(base_settings)
-    settings = get_cached_runtime_settings(base_settings, repository)
-    _handle_google_oauth_callback(settings, repository)
+    global_settings = get_cached_runtime_settings(base_settings, repository)
+    _handle_google_oauth_callback(global_settings, repository)
 
     flash = st.session_state.pop(_OAUTH_FLASH_KEY, None)
     if isinstance(flash, tuple) and len(flash) == 2:
@@ -97,43 +202,21 @@ def run_streamlit_app() -> None:
         else:
             st.error(msg)
 
-    logged_in_account = enforce_google_authentication(settings, repository)
-    active_account = get_cached_active_account(repository)
+    current_account = enforce_google_authentication(global_settings, repository)
+    flush_pending_cookie_sync()
 
-    with st.sidebar:
-        st.title("🎬 YouTube-Upload-Bot")
-        st.caption(f"v{__version__}")
+    accounts = get_cached_google_accounts(repository) or [current_account]
+    account_settings = get_cached_runtime_settings(
+        base_settings,
+        repository,
+        account_id=current_account.account_id,
+    )
 
-        next_view = str(st.session_state.pop(_OAUTH_NEXT_VIEW_KEY, "") or "").strip()
-        default_view = next_view or str(st.query_params.get("view", "")).strip()
-        pages = [
-            "🎬 Queue",
-            "📺 Historie",
-            "⚙️ Settings",
-        ]
-        if default_view == "history":
-            default_idx = 1
-        elif default_view == "settings":
-            default_idx = 2
-        else:
-            default_idx = 0
-        selected_page = st.radio("Navigation", options=pages, index=default_idx)
-
-        st.divider()
-        display_identity = (
-            (active_account.youtube_channel_title or active_account.email)
-            if active_account is not None
-            else logged_in_account.email
-        )
-        st.caption(f"📺 **{display_identity}**")
-        if st.button("🚪 Abmelden", use_container_width=True):
-            clear_google_login_session()
-            invalidate_app_cache()
-            st.rerun()
+    selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
 
     if selected_page == "🎬 Queue":
-        render_queue_view(settings, repository)
+        render_queue_view(account_settings, repository, current_account, accounts)
     elif selected_page == "📺 Historie":
-        render_history_view(repository)
+        render_history_view(repository, current_account)
     else:
-        render_settings_view(settings, repository)
+        render_settings_view(account_settings, repository, current_account, accounts)

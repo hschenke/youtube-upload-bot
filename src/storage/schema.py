@@ -63,7 +63,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         drive_trashed INTEGER NOT NULL DEFAULT 0,
         error_message TEXT,
         uploaded_at TEXT,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        account_id TEXT NOT NULL DEFAULT ''
     )
     """,
     """
@@ -81,7 +82,8 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         skipped_count INTEGER NOT NULL DEFAULT 0,
         failed_count INTEGER NOT NULL DEFAULT 0,
         uploaded_video_ids_json TEXT NOT NULL DEFAULT '[]',
-        summary_message TEXT NOT NULL DEFAULT ''
+        summary_message TEXT NOT NULL DEFAULT '',
+        account_id TEXT NOT NULL DEFAULT ''
     )
     """,
     """
@@ -115,9 +117,19 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         expires_at TEXT NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS web_sessions (
+        session_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        revoked INTEGER NOT NULL DEFAULT 0
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_video_queue_status ON video_queue(status)",
     "CREATE INDEX IF NOT EXISTS idx_video_queue_photos_id ON video_queue(photos_media_id)",
     "CREATE INDEX IF NOT EXISTS idx_video_queue_sha256 ON video_queue(content_sha256)",
     "CREATE INDEX IF NOT EXISTS idx_upload_runs_started ON upload_runs(started_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_google_accounts_active ON google_accounts(is_active)",
+    "CREATE INDEX IF NOT EXISTS idx_web_sessions_account ON web_sessions(account_id)",
 )

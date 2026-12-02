@@ -1,10 +1,11 @@
-"""Ansicht für hochgeladene YouTube-Videos und Protokoll der Bot-Läufe."""
+"""Ansicht für hochgeladene YouTube-Videos und Bot-Läufe des aktiven Kontos."""
 
 from __future__ import annotations
 
 import streamlit as st
 
 from src.domain.enums import VideoQueueStatus
+from src.domain.models import GoogleAccountRecord
 from src.security.sanitization import sanitize_display_url
 from src.storage.repository import SqlBotRepository
 from src.ui.formatters import (
@@ -15,14 +16,22 @@ from src.ui.formatters import (
 )
 
 
-def render_history_view(repository: SqlBotRepository) -> None:
-    st.header("📺 Upload-Historie & Bot-Läufe")
+def render_history_view(
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+) -> None:
+    channel_title = current_account.youtube_channel_title or current_account.email
+    st.caption(f"📺 Konto: **{channel_title}** ({current_account.email})")
 
     with st.container(border=True):
-        uploaded = repository.list_videos(status=VideoQueueStatus.UPLOADED, limit=100)
+        uploaded = repository.list_videos(
+            status=VideoQueueStatus.UPLOADED,
+            limit=100,
+            account_id=current_account.account_id,
+        )
         st.subheader(f"Hochgeladene Videos ({len(uploaded)})")
         if not uploaded:
-            st.info("Noch keine Videos über den Bot hochgeladen.")
+            st.info("Noch keine Videos für dieses Konto hochgeladen.")
         else:
             for item in uploaded:
                 title = item.generated_title or item.title_override or item.filename
@@ -33,7 +42,7 @@ def render_history_view(repository: SqlBotRepository) -> None:
                 with col_thumb:
                     thumb_bytes = decode_thumbnail_bytes(item.thumbnail_b64)
                     if thumb_bytes:
-                        st.image(thumb_bytes, use_container_width=True)
+                        st.image(thumb_bytes, width="stretch")
                     else:
                         st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
 
@@ -48,14 +57,17 @@ def render_history_view(repository: SqlBotRepository) -> None:
                     col_link.link_button(
                         "▶️ YouTube",
                         sanitize_display_url(item.youtube_url),
-                        use_container_width=True,
+                        width="stretch",
                     )
 
     with st.container(border=True):
         st.subheader("Letzte Bot-Läufe")
-        runs = repository.list_upload_runs(limit=30)
+        runs = repository.list_upload_runs(
+            limit=30,
+            account_id=current_account.account_id,
+        )
         if not runs:
-            st.caption("Noch keine Läufe protokolliert.")
+            st.caption("Noch keine Läufe für dieses Konto protokolliert.")
             return
 
         rows = [
@@ -73,4 +85,4 @@ def render_history_view(repository: SqlBotRepository) -> None:
             }
             for r in runs
         ]
-        st.dataframe(rows, use_container_width=True, hide_index=True)
+        st.dataframe(rows, width="stretch", hide_index=True)

@@ -98,6 +98,9 @@ DEFAULT_SMTP_PORT = 587
 
 # --- Authentifizierung & OAuth ---
 OAUTH_STATE_TTL_SECONDS = 3600
+WEB_SESSION_COOKIE_NAME = "ytbot_session"
+WEB_SESSION_TTL_SECONDS = 30 * 24 * 3600
+WEB_SESSION_COOKIE_PURPOSE = b"web_session_cookie_v1"
 
 # --- Täglicher Auto-Upload Zeitplan ---
 DEFAULT_DAILY_UPLOAD_TIME = "18:00"

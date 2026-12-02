@@ -20,6 +20,7 @@ from src.domain.models import (
     UploadProfile,
     UploadRunRecord,
     VideoQueueItem,
+    WebSessionRecord,
 )
 
 
@@ -113,6 +114,7 @@ def row_to_video_queue_item(row: Mapping[str, Any]) -> VideoQueueItem:
         error_message=str(row["error_message"]) if row.get("error_message") else None,
         uploaded_at=str(row["uploaded_at"]) if row.get("uploaded_at") else None,
         updated_at=str(row.get("updated_at") or ""),
+        account_id=str(row.get("account_id") or ""),
     )
 
 
@@ -133,6 +135,7 @@ def row_to_upload_run(row: Mapping[str, Any]) -> UploadRunRecord:
         failed_count=int(row.get("failed_count") or 0),
         uploaded_video_ids=_parse_json_tuple(row.get("uploaded_video_ids_json")),
         summary_message=str(row.get("summary_message") or ""),
+        account_id=str(row.get("account_id") or ""),
     )
 
 
@@ -165,5 +168,16 @@ def row_to_oauth_state(row: Mapping[str, Any]) -> OAuthStateRecord:
         initiated_by_admin=bool(int(row.get("initiated_by_admin", 1))),
         created_at=str(row.get("created_at") or ""),
         expires_at=str(row.get("expires_at") or ""),
+    )
+
+
+def row_to_web_session(row: Mapping[str, Any]) -> WebSessionRecord:
+    """Konvertiert eine Zeile aus `web_sessions` in `WebSessionRecord`."""
+    return WebSessionRecord(
+        session_id=str(row["session_id"]),
+        account_id=str(row["account_id"]),
+        created_at=str(row.get("created_at") or ""),
+        expires_at=str(row.get("expires_at") or ""),
+        revoked=bool(int(row.get("revoked", 0))),
     )
 

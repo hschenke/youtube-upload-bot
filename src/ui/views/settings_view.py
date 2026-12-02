@@ -1,4 +1,4 @@
-"""Settings-Seite: Google-Konten, täglicher Zeitplan & Laufzeit-Einstellungen."""
+"""Settings-Seite: Multi-Account-Verwaltung & kontospezifische Zeitplan-Einstellungen."""
 
 from __future__ import annotations
 
@@ -9,13 +9,17 @@ import streamlit as st
 from src.config.constants import SUPPORTED_SCHEDULE_TIMEZONES
 from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
+from src.domain.models import GoogleAccountRecord
 from src.security.google_oauth import GoogleWebOAuthFlow
 from src.storage.repository import SqlBotRepository
+from src.ui.auth_view import clear_google_login_session
 from src.ui.state import invalidate_app_cache
 from src.worker.schedule import normalize_daily_time
 
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 _SETTINGS_FLASH_KEY = "ytbot_settings_flash"
+_LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
+_WEB_SESSION_ID_KEY = "ytbot_web_session_id"
 
 
 def _parse_time_value(raw_hhmm: str) -> time:
@@ -24,40 +28,50 @@ def _parse_time_value(raw_hhmm: str) -> time:
     return time(hour=hour, minute=minute)
 
 
-def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRepository) -> None:
+def _render_google_accounts_section(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
+) -> None:
     with st.container(border=True):
         st.subheader("Google-Konten")
 
-        accounts = repository.list_google_accounts()
-        activate_id: str | None = None
+        switch_id: str | None = None
         disconnect_id: str | None = None
 
         if not accounts:
             st.info("Noch kein Google-Konto verbunden.")
         else:
             for acc in accounts:
-                badge = "🟢 Aktiv" if acc.is_active else "⚪ Bereit"
+                is_current = acc.account_id == current_account.account_id
+                badge = "🟢 Aktiv" if is_current else "⚪ Bereit"
                 channel = acc.youtube_channel_title or "YouTube-Kanal nicht erkannt"
                 col_info, col_activate, col_remove = st.columns(
                     [3.2, 1.2, 1.0],
                     vertical_alignment="center",
                 )
                 col_info.markdown(f"**{badge}** • **{acc.email}**  \n📺 {channel}")
-                if not acc.is_active and col_activate.button(
-                    "Als aktiv setzen",
+                if not is_current and col_activate.button(
+                    "Umschalten",
                     key=f"activate_{acc.account_id}",
-                    use_container_width=True,
+                    width="stretch",
                 ):
-                    activate_id = acc.account_id
+                    switch_id = acc.account_id
                 if col_remove.button(
                     "Trennen",
                     key=f"disconnect_{acc.account_id}",
-                    use_container_width=True,
+                    width="stretch",
                 ):
                     disconnect_id = acc.account_id
 
-        if activate_id is not None:
-            repository.set_active_google_account(activate_id)
+        if switch_id is not None:
+            st.session_state[_LOGGED_IN_ACCOUNT_KEY] = switch_id
+            session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
+            if session_id:
+                repository.update_web_session_account(session_id, switch_id)
+            repository.set_active_google_account(switch_id)
+            st.session_state.pop("ytbot_queue_picker_session", None)
             invalidate_app_cache()
             st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Aktives Google-Konto gewechselt.")
             st.rerun()
@@ -67,6 +81,15 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
             if target_acc is not None:
                 GoogleWebOAuthFlow(settings).disconnect_account(target_acc, repository)
                 invalidate_app_cache()
+                if target_acc.account_id == current_account.account_id:
+                    next_active = repository.get_active_google_account()
+                    if next_active is not None:
+                        st.session_state[_LOGGED_IN_ACCOUNT_KEY] = next_active.account_id
+                        session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
+                        if session_id:
+                            repository.update_web_session_account(session_id, next_active.account_id)
+                    else:
+                        clear_google_login_session(repository, settings=settings)
                 st.session_state[_SETTINGS_FLASH_KEY] = (
                     "success",
                     f"Konto '{target_acc.email}' getrennt.",
@@ -77,20 +100,30 @@ def _render_google_accounts_section(settings: AppSettings, repository: SqlBotRep
         try:
             auth_url = GoogleWebOAuthFlow(settings).build_stateless_authorization_url(
                 redirect_uri=redirect_uri,
+                next_view="settings",
             )
             st.link_button(
                 "🔗 Weiteres Google-Konto verbinden",
                 auth_url,
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             )
         except BotError as exc:
             st.error(str(exc))
 
 
-def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRepository) -> None:
+def _render_runtime_settings_section(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+) -> None:
+    channel_title = current_account.youtube_channel_title or current_account.email
     with st.container(border=True):
-        st.subheader("Zeitplan & Einstellungen")
+        st.subheader(f"Zeitplan & Einstellungen ({channel_title})")
+        st.caption(
+            "Zeitplan, Drive-Ordner, KI-Modell und E-Mail-Empfänger gelten gezielt für das "
+            f"aktuell aktive Konto **{current_account.email}**."
+        )
 
         tz_options = list(SUPPORTED_SCHEDULE_TIMEZONES)
         if settings.schedule_timezone and settings.schedule_timezone not in tz_options:
@@ -106,7 +139,7 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
             else 0
         )
 
-        with st.form("runtime_settings_form"):
+        with st.form(f"runtime_settings_form_{current_account.account_id}"):
             st.markdown("**⏰ Täglicher Auto-Upload**")
             auto_upload_enabled = st.checkbox(
                 "Automatischer täglicher Upload aktiv (lädt 1 Video/Tag, ältestes zuerst)",
@@ -160,7 +193,7 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
                     "GitHub Workflow-Datei", value=settings.github_workflow_file
                 )
 
-            if st.form_submit_button("💾 Einstellungen speichern", type="primary"):
+            if st.form_submit_button("💾 Einstellungen speichern", type="primary", width="stretch"):
                 cleaned_emails = ", ".join(
                     e.strip().lower() for e in allowed_emails.split(",") if e.strip()
                 )
@@ -184,15 +217,20 @@ def _render_runtime_settings_section(settings: AppSettings, repository: SqlBotRe
                         "github_repo": github_repo.strip(),
                         "github_branch": github_branch.strip() or "main",
                         "github_workflow_file": github_workflow.strip() or "upload_videos.yaml",
-                    }
+                    },
+                    account_id=current_account.account_id,
                 )
                 invalidate_app_cache()
                 st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Einstellungen gespeichert.")
                 st.rerun()
 
 
-def render_settings_view(settings: AppSettings, repository: SqlBotRepository) -> None:
-    st.header("⚙️ Settings")
+def render_settings_view(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
+) -> None:
     flash = st.session_state.pop(_SETTINGS_FLASH_KEY, None)
     if isinstance(flash, tuple) and len(flash) == 2:
         level, msg = flash
@@ -200,5 +238,5 @@ def render_settings_view(settings: AppSettings, repository: SqlBotRepository) ->
             st.success(msg)
         else:
             st.error(msg)
-    _render_google_accounts_section(settings, repository)
-    _render_runtime_settings_section(settings, repository)
+    _render_google_accounts_section(settings, repository, current_account, accounts)
+    _render_runtime_settings_section(settings, repository, current_account)

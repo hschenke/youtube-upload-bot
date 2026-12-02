@@ -165,6 +165,7 @@ class VideoQueueItem:
     error_message: str | None = None
     uploaded_at: str | None = None
     updated_at: str = ""
+    account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -205,6 +206,7 @@ class UploadRunRecord:
     failed_count: int = 0
     uploaded_video_ids: tuple[str, ...] = field(default_factory=tuple)
     summary_message: str = ""
+    account_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -233,4 +235,15 @@ class OAuthStateRecord:
     initiated_by_admin: bool = True
     created_at: str = ""
     expires_at: str = ""
+
+
+@dataclass(frozen=True)
+class WebSessionRecord:
+    """Persistierte Browser-Session für verschlüsselte Auto-Anmeldung."""
+
+    session_id: str
+    account_id: str
+    created_at: str = ""
+    expires_at: str = ""
+    revoked: bool = False
 

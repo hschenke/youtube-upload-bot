@@ -169,6 +169,8 @@ class UploadPipelineService:
         settings: AppSettings,
         repository: SqlBotRepository,
         *,
+        account_id: str | None = None,
+        picker_account_id: str | None = None,
         picker_client: GooglePhotosPickerClient | None = None,
         drive_client: GoogleDriveStagingClient | None = None,
         youtube_client: YouTubeUploaderClient | None = None,
@@ -179,14 +181,37 @@ class UploadPipelineService:
     ) -> None:
         self._settings = settings
         self._repo = repository
-        creds = GoogleOAuthCredentialProvider(settings, repository=repository)
-        self._picker = picker_client or GooglePhotosPickerClient(creds)
+        if account_id is not None:
+            resolved_account_id = account_id.strip()
+        else:
+            active_acc = repository.get_active_google_account()
+            resolved_account_id = active_acc.account_id if active_acc is not None else ""
+        self._account_id = resolved_account_id
+        self._picker_account_id = (
+            picker_account_id.strip() if picker_account_id is not None else self._account_id
+        )
+
+        target_creds = GoogleOAuthCredentialProvider(
+            settings,
+            repository=repository,
+            account_id=self._account_id or None,
+        )
+        picker_creds = (
+            target_creds
+            if self._picker_account_id == self._account_id
+            else GoogleOAuthCredentialProvider(
+                settings,
+                repository=repository,
+                account_id=self._picker_account_id or None,
+            )
+        )
+        self._picker = picker_client or GooglePhotosPickerClient(picker_creds)
         self._drive = drive_client or GoogleDriveStagingClient(
-            creds,
+            target_creds,
             folder_id=settings.drive_staging_folder_id,
             folder_name=settings.drive_staging_folder_name,
         )
-        self._youtube = youtube_client or YouTubeUploaderClient(creds)
+        self._youtube = youtube_client or YouTubeUploaderClient(target_creds)
         self._metadata_gen = metadata_generator or self._build_metadata_generator(settings)
         self._fallback_gen = TemplateVideoMetadataGenerator()
         self._notifier = notifier or EmailNotificationChannel(settings)
@@ -226,14 +251,20 @@ class UploadPipelineService:
         for idx, item in enumerate(items, start=1):
             if progress_callback is not None:
                 progress_callback(idx, total, item.filename)
-            if self._repo.is_already_uploaded(photos_media_id=item.media_id):
+            if self._repo.is_already_uploaded(
+                photos_media_id=item.media_id,
+                account_id=self._account_id,
+            ):
                 skipped += 1
                 continue
             try:
                 with tempfile.TemporaryDirectory(prefix="ytbot_ingest_") as tmp_dir:
                     local_path = self._picker.download_video_to_path(item, Path(tmp_dir))
                     sha256_hex = compute_file_sha256(local_path)
-                    if self._repo.is_already_uploaded(content_sha256=sha256_hex):
+                    if self._repo.is_already_uploaded(
+                        content_sha256=sha256_hex,
+                        account_id=self._account_id,
+                    ):
                         skipped += 1
                         continue
                     probe_res = self._try_probe(local_path)
@@ -251,6 +282,7 @@ class UploadPipelineService:
                         thumb_b64 = self._try_download_drive_thumbnail(drive_file.thumbnail_link)
                     staged = self._repo.upsert_staged_video(
                         drive_file,
+                        account_id=self._account_id,
                         width=probe_res.display_width if probe_res else item.width,
                         height=probe_res.display_height if probe_res else item.height,
                         duration_seconds=probe_res.duration_seconds if probe_res else None,
@@ -285,8 +317,15 @@ class UploadPipelineService:
             thumb_b64 = None
             if (existing is None or not existing.thumbnail_b64) and drive_file.thumbnail_link:
                 thumb_b64 = self._try_download_drive_thumbnail(drive_file.thumbnail_link)
-            self._repo.upsert_staged_video(drive_file, thumbnail_b64=thumb_b64)
-        missing_skipped = self._repo.mark_missing_drive_videos_skipped(active_ids)
+            self._repo.upsert_staged_video(
+                drive_file,
+                account_id=self._account_id,
+                thumbnail_b64=thumb_b64,
+            )
+        missing_skipped = self._repo.mark_missing_drive_videos_skipped(
+            active_ids,
+            account_id=self._account_id,
+        )
         return len(staged_files), missing_skipped
 
     def run_scheduled_upload(
@@ -310,7 +349,10 @@ class UploadPipelineService:
             counters.scanned = scanned
             if clean_profile:
                 profiles = self._resolve_target_profiles(clean_profile)
-                all_queued = self._repo.list_queued_chronological(limit=1000)
+                all_queued = self._repo.list_queued_chronological(
+                    limit=1000,
+                    account_id=self._account_id,
+                )
                 for profile in profiles:
                     self._process_profile(
                         profile=profile,
@@ -321,7 +363,10 @@ class UploadPipelineService:
                         target_video_id=video_id.strip(),
                         counters=counters,
                     )
-                    all_queued = self._repo.list_queued_chronological(limit=1000)
+                    all_queued = self._repo.list_queued_chronological(
+                        limit=1000,
+                        account_id=self._account_id,
+                    )
             else:
                 self._process_chronological_queue(
                     dry_run=dry_run,
@@ -354,6 +399,7 @@ class UploadPipelineService:
             failed_count=counters.failed,
             uploaded_video_ids=tuple(counters.uploaded_video_ids or ()),
             summary_message=summary,
+            account_id=self._account_id,
         )
         self._repo.record_upload_run(run_record)
         self._send_run_notifications(run_record, counters.errors or [], profile_name=profile_label)
@@ -368,7 +414,10 @@ class UploadPipelineService:
         target_video_id: str,
         counters: _RunCounters,
     ) -> None:
-        candidates = self._repo.list_queued_chronological(limit=1000)
+        candidates = self._repo.list_queued_chronological(
+            limit=1000,
+            account_id=self._account_id,
+        )
         if target_video_id:
             candidates = [c for c in candidates if c.id == target_video_id]
 
@@ -491,6 +540,7 @@ class UploadPipelineService:
                     drive_file_id=refreshed.drive_file_id,
                     photos_media_id=refreshed.photos_media_id,
                     content_sha256=sha256_hex,
+                    account_id=self._account_id,
                 ):
                     self._repo.update_video_status(
                         refreshed.id,
@@ -618,7 +668,13 @@ class UploadPipelineService:
         return downloader(thumbnail_link)
 
     def _notify_single_upload(self, result: UploadResult, *, profile_name: str) -> None:
-        remaining = len(self._repo.list_videos(status=VideoQueueStatus.QUEUED, limit=1000))
+        remaining = len(
+            self._repo.list_videos(
+                status=VideoQueueStatus.QUEUED,
+                limit=1000,
+                account_id=self._account_id,
+            )
+        )
         self._notifier.send_upload_success(
             result,
             profile_name=profile_name,

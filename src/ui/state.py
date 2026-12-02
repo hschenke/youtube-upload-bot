@@ -8,7 +8,8 @@ from src.config.settings import AppSettings
 from src.domain.models import GoogleAccountRecord
 from src.storage.repository import SqlBotRepository
 
-_RUNTIME_SETTINGS_CACHE_KEY = "ytbot_cached_runtime_settings"
+_RUNTIME_SETTINGS_CACHE_KEY = "ytbot_cached_runtime_settings_map"
+_ACCOUNTS_CACHE_KEY = "ytbot_cached_google_accounts"
 _ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_cached_active_account"
 _HAS_ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_has_cached_active_account"
 
@@ -17,6 +18,7 @@ def invalidate_app_cache() -> None:
     """Leert den Session-Cache nach Einstellungs-, Profil- oder Kontowechseln."""
     for key in (
         _RUNTIME_SETTINGS_CACHE_KEY,
+        _ACCOUNTS_CACHE_KEY,
         _ACTIVE_ACCOUNT_CACHE_KEY,
         _HAS_ACTIVE_ACCOUNT_CACHE_KEY,
     ):
@@ -26,14 +28,30 @@ def invalidate_app_cache() -> None:
 def get_cached_runtime_settings(
     base_settings: AppSettings,
     repository: SqlBotRepository,
+    *,
+    account_id: str | None = None,
 ) -> AppSettings:
-    """Lädt DB-Laufzeiteinstellungen einmal pro Session statt bei jedem Widget-Klick."""
-    cached = st.session_state.get(_RUNTIME_SETTINGS_CACHE_KEY)
-    if isinstance(cached, AppSettings):
-        return cached
-    loaded = repository.load_runtime_settings(base_settings)
-    st.session_state[_RUNTIME_SETTINGS_CACHE_KEY] = loaded
+    """Lädt kontospezifische DB-Laufzeiteinstellungen einmal pro Session."""
+    cache_key = (account_id or "").strip() or "__global__"
+    cache_map = st.session_state.get(_RUNTIME_SETTINGS_CACHE_KEY)
+    if isinstance(cache_map, dict) and isinstance(cache_map.get(cache_key), AppSettings):
+        return cache_map[cache_key]
+
+    loaded = repository.load_runtime_settings(base_settings, account_id=account_id)
+    new_map = dict(cache_map) if isinstance(cache_map, dict) else {}
+    new_map[cache_key] = loaded
+    st.session_state[_RUNTIME_SETTINGS_CACHE_KEY] = new_map
     return loaded
+
+
+def get_cached_google_accounts(repository: SqlBotRepository) -> list[GoogleAccountRecord]:
+    """Lädt verbundene Google-Konten einmal pro Session."""
+    cached = st.session_state.get(_ACCOUNTS_CACHE_KEY)
+    if isinstance(cached, list):
+        return cached
+    accounts = repository.list_google_accounts()
+    st.session_state[_ACCOUNTS_CACHE_KEY] = accounts
+    return accounts
 
 
 def get_cached_active_account(repository: SqlBotRepository) -> GoogleAccountRecord | None:

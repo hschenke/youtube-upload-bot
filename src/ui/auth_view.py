@@ -1,4 +1,4 @@
-"""Minimalistisches Google-OAuth-Login-Gate mit Auto-Refresh gegen abgelaufene Links."""
+"""Minimalistisches Google-OAuth-Login-Gate mit verschlüsseltem 30-Tage-Browser-Cookie."""
 
 from __future__ import annotations
 
@@ -10,26 +10,57 @@ from src.config.settings import AppSettings
 from src.domain.exceptions import GoogleAuthError
 from src.domain.models import GoogleAccountRecord
 from src.security.google_oauth import GoogleWebOAuthFlow
+from src.security.web_session import decrypt_web_session_id, resolve_web_session_cookie
 from src.storage.repository import SqlBotRepository
+from src.ui.cookie_bridge import (
+    flush_pending_cookie_sync,
+    queue_cookie_delete,
+    read_browser_session_cookie,
+)
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
+_WEB_SESSION_ID_KEY = "ytbot_web_session_id"
+_JUST_LOGGED_OUT_KEY = "ytbot_just_logged_out"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _LOGIN_AUTH_URL_TS_KEY = "ytbot_login_auth_url_ts"
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 _LOGIN_LINK_REFRESH_SECONDS = 600
 
 
-def clear_google_login_session() -> None:
-    """Meldet den Nutzer lokal in der Streamlit-Session ab."""
-    for key in (_LOGGED_IN_ACCOUNT_KEY, _LOGIN_AUTH_URL_KEY, _LOGIN_AUTH_URL_TS_KEY):
+def clear_google_login_session(
+    repository: SqlBotRepository | None = None,
+    *,
+    settings: AppSettings | None = None,
+) -> None:
+    """Meldet den Nutzer lokal ab, widerruft die Server-Session und löscht das Cookie."""
+    session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
+    if not session_id and settings is not None:
+        raw_cookie = read_browser_session_cookie()
+        decoded = decrypt_web_session_id(raw_cookie, settings)
+        if decoded is not None:
+            session_id = decoded[0]
+
+    if repository is not None and session_id:
+        repository.revoke_web_session(session_id)
+
+    for key in (
+        _LOGGED_IN_ACCOUNT_KEY,
+        _WEB_SESSION_ID_KEY,
+        _LOGIN_AUTH_URL_KEY,
+        _LOGIN_AUTH_URL_TS_KEY,
+        "ytbot_queue_picker_session",
+    ):
         st.session_state.pop(key, None)
+
+    st.session_state[_JUST_LOGGED_OUT_KEY] = True
+    queue_cookie_delete()
 
 
 def enforce_google_authentication(
     settings: AppSettings,
     repository: SqlBotRepository,
 ) -> GoogleAccountRecord:
-    """Erzwingt einen gültigen Google-OAuth-Login vor jedem Zugriff auf App-Daten."""
+    """Erzwingt eine gültige Session (Memory oder verschlüsseltes Browser-Cookie)."""
     logged_in_id = str(st.session_state.get(_LOGGED_IN_ACCOUNT_KEY) or "").strip()
     if logged_in_id:
         account = repository.get_google_account(logged_in_id)
@@ -38,7 +69,19 @@ def enforce_google_authentication(
             or account.email.lower() in settings.allowed_google_emails
         ):
             return account
-        clear_google_login_session()
+        clear_google_login_session(repository, settings=settings)
+
+    just_logged_out = bool(st.session_state.pop(_JUST_LOGGED_OUT_KEY, False))
+    if not just_logged_out:
+        raw_cookie = read_browser_session_cookie()
+        if raw_cookie:
+            resolved = resolve_web_session_cookie(raw_cookie, settings, repository)
+            if resolved is not None:
+                session_rec, account = resolved
+                st.session_state[_LOGGED_IN_ACCOUNT_KEY] = account.account_id
+                st.session_state[_WEB_SESSION_ID_KEY] = session_rec.session_id
+                return account
+            queue_cookie_delete()
 
     _, center_col, _ = st.columns([1, 2.2, 1])
     with center_col, st.container(border=True):
@@ -49,6 +92,7 @@ def enforce_google_authentication(
                 "Google OAuth ist noch nicht vollständig konfiguriert "
                 "(GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET oder OAUTH_ENCRYPTION_KEY fehlt)."
             )
+            flush_pending_cookie_sync()
             st.stop()
 
         redirect_uri = settings.streamlit_app_url.strip() or _DEFAULT_LOCAL_REDIRECT
@@ -78,10 +122,11 @@ def enforce_google_authentication(
                 "🔐 Mit Google anmelden",
                 cached_url,
                 type="primary",
-                use_container_width=True,
+                width="stretch",
             )
 
         _render_fresh_login_button()
 
+    flush_pending_cookie_sync()
     st.stop()
     raise RuntimeError("Unreachable after st.stop()")

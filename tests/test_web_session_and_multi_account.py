@@ -1,0 +1,408 @@
+"""Tests für verschlüsselte Browser-Cookies, Multi-Account-Isolation & Cross-Account-Picking."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+import pytest
+from src.config.constants import WEB_SESSION_COOKIE_PURPOSE
+from src.config.settings import load_app_settings
+from src.domain.enums import RunStatus, TriggerSource
+from src.domain.models import (
+    DriveVideoFile,
+    GoogleAccountRecord,
+    MediaProbeResult,
+    PickedVideoItem,
+    UploadRunRecord,
+)
+from src.security.crypto import encrypt_secret, generate_encryption_key
+from src.security.web_session import issue_web_session_cookie, resolve_web_session_cookie
+from src.storage.repository import SqlBotRepository, create_repository
+from src.storage.sqlite_executor import SqliteExecutor
+from src.worker.cli_worker import main as cli_main
+from src.worker.pipeline import UploadPipelineService
+
+
+def _seed_two_accounts(repo: SqlBotRepository) -> tuple[GoogleAccountRecord, GoogleAccountRecord]:
+    acc_a = GoogleAccountRecord(
+        account_id="acc_a",
+        email="alpha@example.com",
+        display_name="Alpha",
+        youtube_channel_id="ch_a",
+        youtube_channel_title="Kanal Alpha",
+        encrypted_refresh_token="enc_a",
+    )
+    acc_b = GoogleAccountRecord(
+        account_id="acc_b",
+        email="beta@example.com",
+        display_name="Beta",
+        youtube_channel_id="ch_b",
+        youtube_channel_title="Kanal Beta",
+        encrypted_refresh_token="enc_b",
+    )
+    repo.upsert_google_account(acc_a, set_active=True)
+    repo.upsert_google_account(acc_b, set_active=False)
+    return acc_a, acc_b
+
+
+def test_encrypted_web_session_cookie_roundtrip_switch_and_revocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "web_sess.db"))
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+    monkeypatch.delenv("TURSO_URL", raising=False)
+
+    settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(settings)
+    try:
+        acc_a, acc_b = _seed_two_accounts(repo)
+        sid, token = issue_web_session_cookie(settings, repo, acc_a.account_id)
+        assert token.startswith("v1:")
+
+        # URL-kodiertes Cookie (wie aus st.context.cookies) muss problemlos funktionieren
+        resolved = resolve_web_session_cookie(quote(token), settings, repo)
+        assert resolved is not None
+        assert resolved[0].session_id == sid
+        assert resolved[1].account_id == acc_a.account_id
+
+        # Konto-Umschaltung aktualisiert serverseitige Session ohne Token-Änderung
+        repo.update_web_session_account(sid, acc_b.account_id)
+        resolved_b = resolve_web_session_cookie(token, settings, repo)
+        assert resolved_b is not None
+        assert resolved_b[1].account_id == acc_b.account_id
+
+        # Manipulation wird abgewiesen
+        tampered = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
+        assert resolve_web_session_cookie(tampered, settings, repo) is None
+
+        # Abgelaufenes Cookie wird abgewiesen
+        expired_payload = json.dumps(
+            {"sid": sid, "exp": int((datetime.now(UTC) - timedelta(seconds=10)).timestamp())}
+        )
+        expired_cookie = encrypt_secret(
+            expired_payload,
+            settings.oauth_encryption_key,
+            purpose=WEB_SESSION_COOKIE_PURPOSE,
+        )
+        assert resolve_web_session_cookie(expired_cookie, settings, repo) is None
+
+        # Serverseitiger Logout macht selbst gültiges Cookie sofort unbrauchbar
+        repo.revoke_web_session(sid)
+        assert resolve_web_session_cookie(token, settings, repo) is None
+    finally:
+        repo.close()
+
+
+def test_multi_account_queue_runs_settings_isolation_and_legacy_backfill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "legacy_v5.db"
+    legacy = SqliteExecutor(str(db_path))
+    # Bestehende v0.5.0-Tabellen ohne account_id + altes Konto + Altvideo
+    legacy.execute_batch(
+        [
+            (
+                """
+                CREATE TABLE google_accounts (
+                    account_id TEXT PRIMARY KEY,
+                    email TEXT NOT NULL,
+                    display_name TEXT NOT NULL DEFAULT '',
+                    youtube_channel_id TEXT,
+                    youtube_channel_title TEXT,
+                    encrypted_refresh_token TEXT NOT NULL,
+                    scopes_json TEXT NOT NULL DEFAULT '[]',
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    connected_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                (),
+            ),
+            (
+                """
+                CREATE TABLE video_queue (
+                    id TEXT PRIMARY KEY,
+                    drive_file_id TEXT NOT NULL UNIQUE,
+                    filename TEXT NOT NULL,
+                    mime_type TEXT NOT NULL DEFAULT 'video/mp4',
+                    photos_media_id TEXT,
+                    content_sha256 TEXT,
+                    size_bytes INTEGER NOT NULL DEFAULT 0,
+                    width INTEGER,
+                    height INTEGER,
+                    duration_seconds REAL,
+                    fps REAL,
+                    orientation TEXT,
+                    recorded_at TEXT,
+                    imported_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    matched_profile TEXT,
+                    youtube_video_id TEXT,
+                    youtube_url TEXT,
+                    title_override TEXT,
+                    description_override TEXT,
+                    hashtags_override_json TEXT NOT NULL DEFAULT '[]',
+                    generated_title TEXT,
+                    generated_description TEXT,
+                    generated_hashtags_json TEXT NOT NULL DEFAULT '[]',
+                    drive_web_url TEXT,
+                    thumbnail_b64 TEXT,
+                    drive_trashed INTEGER NOT NULL DEFAULT 0,
+                    error_message TEXT,
+                    uploaded_at TEXT,
+                    updated_at TEXT NOT NULL
+                )
+                """,
+                (),
+            ),
+            (
+                """
+                CREATE TABLE upload_runs (
+                    run_id TEXT PRIMARY KEY,
+                    started_at TEXT NOT NULL,
+                    finished_at TEXT,
+                    trigger_source TEXT NOT NULL,
+                    profile_name TEXT NOT NULL DEFAULT '',
+                    dry_run INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'success',
+                    scanned_count INTEGER NOT NULL DEFAULT 0,
+                    eligible_count INTEGER NOT NULL DEFAULT 0,
+                    uploaded_count INTEGER NOT NULL DEFAULT 0,
+                    skipped_count INTEGER NOT NULL DEFAULT 0,
+                    failed_count INTEGER NOT NULL DEFAULT 0,
+                    uploaded_video_ids_json TEXT NOT NULL DEFAULT '[]',
+                    summary_message TEXT NOT NULL DEFAULT ''
+                )
+                """,
+                (),
+            ),
+            (
+                """
+                INSERT INTO google_accounts (
+                    account_id, email, display_name, youtube_channel_id,
+                    youtube_channel_title, encrypted_refresh_token, scopes_json,
+                    is_active, connected_at, updated_at
+                ) VALUES ('acc_a', 'alpha@example.com', 'Alpha', 'ch_a', 'Kanal Alpha', 'enc_a', '[]', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
+                """,
+                (),
+            ),
+            (
+                """
+                INSERT INTO video_queue (
+                    id, drive_file_id, filename, imported_at, status, updated_at
+                ) VALUES ('vid_legacy', 'drv_legacy', 'legacy_alpha.mp4', '2026-01-02T00:00:00Z', 'queued', '2026-01-02T00:00:00Z')
+                """,
+                (),
+            ),
+            (
+                """
+                INSERT INTO upload_runs (
+                    run_id, started_at, trigger_source, status
+                ) VALUES ('run_legacy', '2026-01-02T00:00:00Z', 'cli', 'success')
+                """,
+                (),
+            ),
+        ]
+    )
+    legacy.close()
+
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = SqlBotRepository(SqliteExecutor(str(db_path)))
+
+    try:
+        # Altes Video & alter Run gehören automatisch Konto A; Konto B startet komplett sauber
+        acc_b = GoogleAccountRecord(
+            account_id="acc_b",
+            email="beta@example.com",
+            display_name="Beta",
+            youtube_channel_id="ch_b",
+            youtube_channel_title="Kanal Beta",
+            encrypted_refresh_token="enc_b",
+        )
+        repo.upsert_google_account(acc_b, set_active=False)
+
+        assert [v.id for v in repo.list_queued_chronological(account_id="acc_a")] == ["vid_legacy"]
+        assert repo.list_queued_chronological(account_id="acc_b") == []
+        assert [r.run_id for r in repo.list_upload_runs(account_id="acc_a")] == ["run_legacy"]
+        assert repo.list_upload_runs(account_id="acc_b") == []
+
+        # Video in Konto B stagen und als uploaded markieren darf Konto A weder überspringen noch blocken
+        b_item = repo.upsert_staged_video(
+            DriveVideoFile("drv_b1", "beta.mp4", "video/mp4", 1024),
+            account_id="acc_b",
+            content_sha256="sha_shared",
+        )
+        assert [v.filename for v in repo.list_queued_chronological(account_id="acc_b")] == ["beta.mp4"]
+        assert repo.mark_missing_drive_videos_skipped({"drv_b1"}, account_id="acc_b") == 0
+        assert [v.id for v in repo.list_queued_chronological(account_id="acc_a")] == ["vid_legacy"]
+
+        repo.mark_video_uploaded(
+            b_item.id,
+            profile_name="shorts",
+            youtube_video_id="yt_b1",
+            youtube_url="https://youtube.com/shorts/yt_b1",
+            generated_title="Beta",
+            generated_description="Desc #Shorts",
+            generated_hashtags=["#Shorts"],
+            drive_trashed=True,
+        )
+        assert repo.is_already_uploaded(content_sha256="sha_shared", account_id="acc_b") is True
+        assert repo.is_already_uploaded(content_sha256="sha_shared", account_id="acc_a") is False
+
+        # Kontospezifische Settings + strikte Isolation für folder_id & last_auto_upload_date
+        repo.save_runtime_settings(
+            {
+                "daily_upload_time": "19:30",
+                "drive_staging_folder_id": "folder_alpha",
+                "last_auto_upload_date": "2026-12-01",
+            },
+            account_id="acc_a",
+        )
+        repo.save_runtime_settings(
+            {"daily_upload_time": "09:15", "drive_staging_folder_id": "folder_beta"},
+            account_id="acc_b",
+        )
+        cfg_a = repo.load_runtime_settings(base, account_id="acc_a")
+        cfg_b = repo.load_runtime_settings(base, account_id="acc_b")
+        assert cfg_a.daily_upload_time == "19:30"
+        assert cfg_a.drive_staging_folder_id == "folder_alpha"
+        assert cfg_a.last_auto_upload_date == "2026-12-01"
+        assert cfg_b.daily_upload_time == "09:15"
+        assert cfg_b.drive_staging_folder_id == "folder_beta"
+        assert cfg_b.last_auto_upload_date == ""
+    finally:
+        repo.close()
+
+
+def test_cross_account_picker_import_targets_selected_account_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "cross.db"))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(settings)
+
+    class _Picker:
+        def download_video_to_path(self, item: PickedVideoItem, target_dir: Path) -> Path:
+            p = target_dir / item.filename
+            p.write_bytes(b"cross-video-bytes")
+            return p
+
+        def delete_session(self, session_id: str) -> None:
+            return None
+
+    class _Drive:
+        def ensure_staging_folder(self) -> str:
+            return "drv_folder_beta"
+
+        def upload_video_file(self, local_path: Path, **kwargs: object) -> DriveVideoFile:
+            return DriveVideoFile(
+                drive_file_id="drv_cross_1",
+                filename=str(kwargs["filename"]),
+                mime_type="video/mp4",
+                size_bytes=local_path.stat().st_size,
+                width=1080,
+                height=1920,
+                duration_seconds=12.0,
+                photos_media_id=str(kwargs.get("photos_media_id") or ""),
+                original_created_at="2026-10-05T10:00:00Z",
+            )
+
+    try:
+        acc_a, acc_b = _seed_two_accounts(repo)
+        service = UploadPipelineService(
+            settings,
+            repo,
+            account_id=acc_b.account_id,
+            picker_account_id=acc_a.account_id,
+            picker_client=_Picker(),  # type: ignore[arg-type]
+            drive_client=_Drive(),  # type: ignore[arg-type]
+            probe_fn=lambda p: MediaProbeResult(1080, 1920, 1080, 1920, 0, 12.0),
+            thumbnail_fn=lambda p: None,
+        )
+        summary = service.import_picked_videos(
+            "sess_cross",
+            [
+                PickedVideoItem(
+                    "pho_cross",
+                    "from_alpha.mp4",
+                    "video/mp4",
+                    "https://lh3.googleusercontent.com/cross",
+                    "2026-10-05T10:00:00Z",
+                )
+            ],
+        )
+        assert summary.imported_count == 1
+        assert repo.list_queued_chronological(account_id=acc_a.account_id) == []
+        queue_b = repo.list_queued_chronological(account_id=acc_b.account_id)
+        assert [v.filename for v in queue_b] == ["from_alpha.mp4"]
+        assert queue_b[0].account_id == acc_b.account_id
+    finally:
+        repo.close()
+
+
+def test_cli_worker_respects_per_account_schedule_and_check_due(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db_path = tmp_path / "cli_multi.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        _seed_two_accounts(repo)
+        # Konto A ist heute fällig (00:00), Konto B ist deaktiviert
+        repo.save_runtime_settings(
+            {
+                "auto_upload_enabled": "true",
+                "daily_upload_time": "00:00",
+                "schedule_timezone": "UTC",
+                "last_auto_upload_date": "",
+            },
+            account_id="acc_a",
+        )
+        repo.save_runtime_settings(
+            {
+                "auto_upload_enabled": "false",
+                "daily_upload_time": "00:00",
+                "schedule_timezone": "UTC",
+            },
+            account_id="acc_b",
+        )
+    finally:
+        repo.close()
+
+    assert cli_main(["--check-due"]) == 0
+    assert "due=true" in capsys.readouterr().out
+
+    executed_accounts: list[str] = []
+
+    class _FakePipeline:
+        def __init__(self, cfg: object, repository: object, *, account_id: str | None = None) -> None:
+            self.account_id = account_id or ""
+
+        def run_scheduled_upload(self, **kwargs: object) -> UploadRunRecord:
+            executed_accounts.append(self.account_id)
+            return UploadRunRecord(
+                run_id=f"run_{self.account_id}",
+                started_at="2026-12-02T12:00:00+00:00",
+                finished_at="2026-12-02T12:00:05+00:00",
+                trigger_source=TriggerSource.GITHUB_ACTIONS,
+                status=RunStatus.EMPTY,
+                account_id=self.account_id,
+            )
+
+    monkeypatch.setattr("src.worker.cli_worker.UploadPipelineService", _FakePipeline)
+    assert cli_main(["--respect-schedule", "--trigger-source", "github_actions"]) == 0
+    assert executed_accounts == ["acc_a"]
+
+    # Nach Durchlauf wurde last_auto_upload_date nur für acc_a gesetzt -> check-due nun false
+    assert cli_main(["--check-due"]) == 0
+    assert "due=false" in capsys.readouterr().out
