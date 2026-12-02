@@ -51,7 +51,7 @@ GitHub Actions Cron (alle 30 Min :10/:40 -> prüft Zeitplan aller Konten via --c
 Ausschließlich diese **7 Secrets** werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
 `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`.
 
-Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, `EMAIL_TO`, `EMAIL_FROM`, `EMAIL_PROVIDER`, `STREAMLIT_APP_URL`) stellst du bequem pro Konto in der Web-App unter **⚙️ Settings** ein – sie landen zentral in der Datenbank.
+Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, optionaler eigener `RESEND_API_KEY` je Konto, `EMAIL_FROM`, `STREAMLIT_APP_URL`) stellst du bequem pro Konto in der Web-App unter **⚙️ Settings** ein – als E-Mail-Empfänger wird automatisch die Adresse des jeweiligen Google-Kontos genutzt.
 
 ### 4. Nutzung im Alltag
 1. Web-App öffnen und mit **🔐 Mit Google anmelden** einloggen (dieser Browser bleibt per verschlüsseltem 30-Tage-Cookie automatisch angemeldet, bis du auf **🚪 Abmelden** klickst).

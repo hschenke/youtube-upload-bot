@@ -1,4 +1,4 @@
-"""Settings-Seite: Multi-Account-Verwaltung & kontospezifische Zeitplan-Einstellungen."""
+"""Settings-Seite: Multi-Account-Verwaltung, Zeitplan & kontospezifischer Resend-Key."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from src.config.constants import SUPPORTED_SCHEDULE_TIMEZONES
 from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
+from src.notifications.email_channel import EmailNotificationChannel
 from src.security.google_oauth import GoogleWebOAuthFlow
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
@@ -118,26 +119,25 @@ def _render_runtime_settings_section(
     current_account: GoogleAccountRecord,
 ) -> None:
     channel_title = current_account.youtube_channel_title or current_account.email
+    has_own_resend_key = repository.has_account_resend_api_key(current_account.account_id)
+
     with st.container(border=True):
         st.subheader(f"Zeitplan & Einstellungen ({channel_title})")
         st.caption(
-            "Zeitplan, Drive-Ordner, KI-Modell und E-Mail-Empfänger gelten gezielt für das "
-            f"aktuell aktive Konto **{current_account.email}**."
+            f"Alle Einstellungen unten gelten gezielt für **{current_account.email}**."
         )
 
         tz_options = list(SUPPORTED_SCHEDULE_TIMEZONES)
         if settings.schedule_timezone and settings.schedule_timezone not in tz_options:
             tz_options.insert(0, settings.schedule_timezone)
-        tz_idx = tz_options.index(settings.schedule_timezone) if settings.schedule_timezone in tz_options else 0
+        tz_idx = (
+            tz_options.index(settings.schedule_timezone)
+            if settings.schedule_timezone in tz_options
+            else 0
+        )
 
         models = list(settings.allowed_models)
         model_idx = models.index(settings.gemini_model) if settings.gemini_model in models else 0
-        providers = ["resend", "smtp"]
-        prov_idx = (
-            providers.index(settings.email_provider)
-            if settings.email_provider in providers
-            else 0
-        )
 
         with st.form(f"runtime_settings_form_{current_account.account_id}"):
             st.markdown("**⏰ Täglicher Auto-Upload**")
@@ -157,10 +157,37 @@ def _render_runtime_settings_section(
             c1, c2 = st.columns(2)
             gemini_model = c1.selectbox("Gemini Modell", options=models, index=model_idx)
             staging_name = c2.text_input(
-                "Drive Staging-Ordnername", value=settings.drive_staging_folder_name
+                "Drive Staging-Ordnername",
+                value=settings.drive_staging_folder_name,
             )
 
-            email_to = st.text_input("Empfänger-E-Mail (EMAIL_TO)", value=settings.email_to)
+            st.divider()
+            st.markdown("**📧 E-Mail-Benachrichtigungen (Resend)**")
+            st.caption(
+                f"Empfänger: **{current_account.email}** (automatisch aktives Google-Konto) • "
+                "Provider: **Resend**"
+            )
+            if has_own_resend_key:
+                st.caption("🔐 Eigener Resend API-Key für dieses Konto ist verschlüsselt gespeichert.")
+            elif settings.resend_api_key:
+                st.caption("🔑 Nutzt aktuell den globalen Resend API-Key aus den Secrets.")
+            else:
+                st.caption("⚠️ Kein Resend API-Key hinterlegt – bitte unten eintragen.")
+
+            resend_key_input = st.text_input(
+                "Resend API-Key für dieses Konto",
+                value="",
+                type="password",
+                placeholder="re_... (leer lassen = aktuellen Key behalten)",
+            )
+            clear_own_key = (
+                st.checkbox(
+                    "Eigenen Resend API-Key entfernen (globalen Secret-Key nutzen)",
+                    value=False,
+                )
+                if has_own_resend_key
+                else False
+            )
 
             cb1, cb2, cb3 = st.columns(3)
             notify_upload = cb1.checkbox("Mail bei Upload", value=settings.notify_on_upload)
@@ -169,60 +196,67 @@ def _render_runtime_settings_section(
 
             with st.expander("Erweitert"):
                 e1, e2 = st.columns(2)
-                staging_id = e1.text_input(
-                    "Drive Staging-Ordner-ID (optional)", value=settings.drive_staging_folder_id
-                )
-                email_provider = e2.selectbox("E-Mail-Provider", options=providers, index=prov_idx)
-
-                e3, e4 = st.columns(2)
-                email_from = e3.text_input("Absender (EMAIL_FROM)", value=settings.email_from)
-                streamlit_url = e4.text_input(
-                    "Streamlit App-URL (Redirect & Mail-Link)", value=settings.streamlit_app_url
+                email_from = e1.text_input("Absender (EMAIL_FROM)", value=settings.email_from)
+                streamlit_url = e2.text_input(
+                    "Streamlit App-URL (Redirect & Mail-Link)",
+                    value=settings.streamlit_app_url,
                 )
 
-                e5, e6 = st.columns(2)
-                allowed_emails = e5.text_input(
-                    "Erlaubte Login-E-Mails (optional, kommagetrennt)",
-                    value=", ".join(settings.allowed_google_emails),
-                )
-                github_repo = e6.text_input("GitHub Repo (optional)", value=settings.github_repo)
+            submitted = st.form_submit_button(
+                "💾 Einstellungen speichern",
+                type="primary",
+                width="stretch",
+            )
 
-                e7, e8 = st.columns(2)
-                github_branch = e7.text_input("GitHub Branch", value=settings.github_branch)
-                github_workflow = e8.text_input(
-                    "GitHub Workflow-Datei", value=settings.github_workflow_file
-                )
+        if submitted:
+            formatted_time = daily_time_val.strftime("%H:%M")
+            repository.save_runtime_settings(
+                {
+                    "auto_upload_enabled": "true" if auto_upload_enabled else "false",
+                    "daily_upload_time": formatted_time,
+                    "schedule_timezone": schedule_timezone,
+                    "gemini_model": gemini_model,
+                    "drive_staging_folder_name": staging_name.strip() or "youtube-upload-bot-staging",
+                    "email_provider": "resend",
+                    "email_from": email_from.strip() or "YouTube Upload Bot <onboarding@resend.dev>",
+                    "notify_on_upload": "true" if notify_upload else "false",
+                    "notify_on_error": "true" if notify_error else "false",
+                    "notify_on_empty_queue": "true" if notify_empty else "false",
+                    "streamlit_app_url": streamlit_url.strip().rstrip("/"),
+                },
+                account_id=current_account.account_id,
+            )
 
-            if st.form_submit_button("💾 Einstellungen speichern", type="primary", width="stretch"):
-                cleaned_emails = ", ".join(
-                    e.strip().lower() for e in allowed_emails.split(",") if e.strip()
+            clean_new_key = resend_key_input.strip()
+            if clean_new_key:
+                if not settings.has_oauth_encryption_configured:
+                    st.error("OAUTH_ENCRYPTION_KEY fehlt – API-Key konnte nicht verschlüsselt werden.")
+                    return
+                repository.save_account_resend_api_key(
+                    current_account.account_id,
+                    clean_new_key,
+                    settings.oauth_encryption_key,
                 )
-                formatted_time = daily_time_val.strftime("%H:%M")
-                repository.save_runtime_settings(
-                    {
-                        "auto_upload_enabled": "true" if auto_upload_enabled else "false",
-                        "daily_upload_time": formatted_time,
-                        "schedule_timezone": schedule_timezone,
-                        "gemini_model": gemini_model,
-                        "drive_staging_folder_name": staging_name.strip() or "youtube-upload-bot-staging",
-                        "drive_staging_folder_id": staging_id.strip(),
-                        "email_provider": email_provider,
-                        "email_to": email_to.strip(),
-                        "email_from": email_from.strip() or "YouTube Upload Bot <onboarding@resend.dev>",
-                        "notify_on_upload": "true" if notify_upload else "false",
-                        "notify_on_error": "true" if notify_error else "false",
-                        "notify_on_empty_queue": "true" if notify_empty else "false",
-                        "streamlit_app_url": streamlit_url.strip().rstrip("/"),
-                        "allowed_google_emails": cleaned_emails,
-                        "github_repo": github_repo.strip(),
-                        "github_branch": github_branch.strip() or "main",
-                        "github_workflow_file": github_workflow.strip() or "upload_videos.yaml",
-                    },
-                    account_id=current_account.account_id,
-                )
-                invalidate_app_cache()
-                st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Einstellungen gespeichert.")
-                st.rerun()
+            elif clear_own_key:
+                repository.delete_account_resend_api_key(current_account.account_id)
+
+            invalidate_app_cache()
+            st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Einstellungen gespeichert.")
+            st.rerun()
+
+        test_mail_clicked = st.button(
+            f"📧 Test-E-Mail an {current_account.email} senden",
+            width="stretch",
+            disabled=not settings.has_email_configured,
+        )
+        mail_status = st.container()
+        if test_mail_clicked:
+            with mail_status, st.spinner(f"Sende Test-E-Mail an {current_account.email}..."):
+                ok, msg = EmailNotificationChannel(settings).send_test_email()
+            if ok:
+                mail_status.success(msg)
+            else:
+                mail_status.error(msg)
 
 
 def render_settings_view(

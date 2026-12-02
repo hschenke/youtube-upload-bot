@@ -406,3 +406,58 @@ def test_cli_worker_respects_per_account_schedule_and_check_due(
     # Nach Durchlauf wurde last_auto_upload_date nur für acc_a gesetzt -> check-due nun false
     assert cli_main(["--check-due"]) == 0
     assert "due=false" in capsys.readouterr().out
+
+
+def test_per_account_encrypted_resend_key_and_automatic_account_email(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "resend_multi.db"))
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+    monkeypatch.setenv("RESEND_API_KEY", "re_global_fallback")
+    monkeypatch.delenv("TURSO_URL", raising=False)
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc_a, acc_b = _seed_two_accounts(repo)
+
+        # Selbst bei leerer app_settings-Tabelle kommt email_to automatisch vom Google-Konto
+        cfg_a_initial = repo.load_runtime_settings(base, account_id=acc_a.account_id)
+        cfg_b_initial = repo.load_runtime_settings(base, account_id=acc_b.account_id)
+        assert cfg_a_initial.email_to == "alpha@example.com"
+        assert cfg_a_initial.resend_api_key == "re_global_fallback"
+        assert cfg_b_initial.email_to == "beta@example.com"
+        assert cfg_b_initial.resend_api_key == "re_global_fallback"
+        assert repo.has_account_resend_api_key(acc_a.account_id) is False
+
+        # Konto B speichert eigenen verschlüsselten Resend API-Key
+        repo.save_account_resend_api_key(
+            acc_b.account_id,
+            "re_beta_specific_key",
+            base.oauth_encryption_key,
+        )
+        assert repo.has_account_resend_api_key(acc_b.account_id) is True
+        raw_stored = repo.get_setting(f"acct:{acc_b.account_id}:resend_api_key_enc")
+        assert raw_stored.startswith("v1:")
+        assert "re_beta_specific_key" not in raw_stored
+
+        cfg_a_after = repo.load_runtime_settings(base, account_id=acc_a.account_id)
+        cfg_b_after = repo.load_runtime_settings(base, account_id=acc_b.account_id)
+        assert cfg_a_after.resend_api_key == "re_global_fallback"
+        assert cfg_b_after.resend_api_key == "re_beta_specific_key"
+        assert cfg_b_after.email_to == "beta@example.com"
+
+        # Löschen stellt Fallback wieder her; Account-Löschung räumt Key ebenfalls auf
+        repo.delete_account_resend_api_key(acc_b.account_id)
+        assert repo.has_account_resend_api_key(acc_b.account_id) is False
+        assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_global_fallback"
+
+        repo.save_account_resend_api_key(
+            acc_b.account_id,
+            "re_temp_key",
+            base.oauth_encryption_key,
+        )
+        repo.delete_google_account(acc_b.account_id)
+        assert repo.has_account_resend_api_key(acc_b.account_id) is False
+    finally:
+        repo.close()

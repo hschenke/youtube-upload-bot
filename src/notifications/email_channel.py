@@ -82,10 +82,12 @@ class EmailNotificationChannel:
             "<h2>✅ YouTube-Upload-Bot E-Mail-Test erfolgreich</h2>"
             "<p>Dein Benachrichtigungskanal ist aktiv und einsatzbereit.</p></div>"
         )
-        ok = self._deliver(recipient, "✅ YouTube-Upload-Bot: Test-Benachrichtigung", html_body)
+        ok, detail = self._deliver_with_detail(
+            recipient, "✅ YouTube-Upload-Bot: Test-Benachrichtigung", html_body
+        )
         if ok:
-            return True, f"Test-E-Mail erfolgreich an {mask_email_for_log(recipient)} gesendet."
-        return False, "E-Mail-Versand fehlgeschlagen – Zugangsdaten prüfen."
+            return True, f"Test-E-Mail erfolgreich an {recipient} gesendet."
+        return False, detail or "E-Mail-Versand fehlgeschlagen – Zugangsdaten prüfen."
 
     def _send(self, subject: str, html_body: str) -> bool:
         raw_to = self._settings.email_to.strip()
@@ -99,11 +101,33 @@ class EmailNotificationChannel:
         return self._deliver(recipient, subject, html_body)
 
     def _deliver(self, recipient: str, subject: str, html_body: str) -> bool:
+        ok, _ = self._deliver_with_detail(recipient, subject, html_body)
+        return ok
+
+    def _deliver_with_detail(self, recipient: str, subject: str, html_body: str) -> tuple[bool, str]:
         if self._settings.email_provider == "smtp":
-            return self._send_via_smtp(recipient, subject, html_body)
-        return self._send_via_resend(recipient, subject, html_body)
+            ok = self._send_via_smtp(recipient, subject, html_body)
+            return ok, "" if ok else "SMTP-Versand fehlgeschlagen."
+        return self._send_via_resend_with_detail(recipient, subject, html_body)
+
+    @staticmethod
+    def _extract_resend_error_detail(resp: requests.Response) -> str:
+        try:
+            payload = resp.json()
+        except (ValueError, TypeError) as exc:
+            logger.debug("Resend-Fehlerantwort war kein JSON (%s).", type(exc).__name__)
+            return f"HTTP {resp.status_code}"
+        if isinstance(payload, dict) and payload.get("message"):
+            return str(payload["message"])[:200]
+        return f"HTTP {resp.status_code}"
 
     def _send_via_resend(self, recipient: str, subject: str, html_body: str) -> bool:
+        ok, _ = self._send_via_resend_with_detail(recipient, subject, html_body)
+        return ok
+
+    def _send_via_resend_with_detail(
+        self, recipient: str, subject: str, html_body: str
+    ) -> tuple[bool, str]:
         masked = mask_email_for_log(recipient)
         try:
             resp = requests.post(
@@ -122,12 +146,14 @@ class EmailNotificationChannel:
             )
             if resp.status_code in {200, 201}:
                 logger.info("E-Mail via Resend erfolgreich an %s gesendet.", masked)
-                return True
-            logger.error("Resend API antwortete mit HTTP %d.", resp.status_code)
-            return False
+                return True, ""
+            detail = self._extract_resend_error_detail(resp)
+            err_msg = f"Resend HTTP {resp.status_code}: {detail}"
+            logger.error("Resend API antwortete mit %s (Empfänger: %s).", err_msg, masked)
+            return False, err_msg
         except requests.RequestException as exc:
             logger.error("Netzwerkfehler beim Resend-Versand an %s: %s", masked, exc)
-            return False
+            return False, f"Netzwerkfehler bei Resend: {exc}"
 
     def _send_via_smtp(self, recipient: str, subject: str, html_body: str) -> bool:
         masked = mask_email_for_log(recipient)

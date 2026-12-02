@@ -294,3 +294,17 @@ def test_email_notifications_resend_mock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "https://youtube.com/shorts/yt_1" in sent_payloads[0]["html"]
     assert "https://ytbot.streamlit.app?view=history" in sent_payloads[0]["html"]
     assert "token=" not in sent_payloads[0]["html"]
+
+    # Test-E-Mail gibt bei Resend HTTP 403 die verständliche API-Fehlermeldung ohne Key-Leak zurück
+    monkeypatch.setattr(
+        "src.notifications.email_channel.requests.post",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=403,
+            json=lambda: {"message": "You can only send testing emails to your own email address."},
+        ),
+    )
+    ok, detail = channel.send_test_email()
+    assert ok is False
+    assert "Resend HTTP 403" in detail
+    assert "your own email address" in detail
+    assert "re_test_key" not in detail

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
@@ -12,11 +13,12 @@ from src.config.constants import (
     DEFAULT_QUERY_LIMIT,
     DRIVE_WEB_URL_TEMPLATE,
     OAUTH_STATE_TTL_SECONDS,
+    RESEND_API_KEY_PURPOSE,
     WEB_SESSION_TTL_SECONDS,
 )
 from src.config.settings import AppSettings
 from src.domain.enums import VideoQueueStatus
-from src.domain.exceptions import StorageError
+from src.domain.exceptions import GoogleAuthError, StorageError
 from src.domain.models import (
     DriveVideoFile,
     GoogleAccountRecord,
@@ -26,6 +28,7 @@ from src.domain.models import (
     VideoQueueItem,
     WebSessionRecord,
 )
+from src.security.crypto import decrypt_secret, encrypt_secret
 from src.storage.executor import SqlExecutor
 from src.storage.row_mappers import (
     row_to_google_account,
@@ -56,6 +59,11 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
     }
 )
 _STRICT_ACCOUNT_ONLY_SETTINGS = frozenset({"drive_staging_folder_id", "last_auto_upload_date"})
+logger = logging.getLogger(__name__)
+
+
+def _resend_key_setting_name(account_id: str) -> str:
+    return f"acct:{account_id.strip()}:resend_api_key_enc"
 
 
 def utc_now_iso() -> str:
@@ -722,19 +730,77 @@ class SqlBotRepository:
         )
         self.set_setting(storage_key, value)
 
+    def save_account_resend_api_key(
+        self,
+        account_id: str,
+        raw_api_key: str,
+        encryption_key: str,
+    ) -> None:
+        """Speichert einen kontospezifischen Resend API-Key AES-256-GCM-verschlüsselt in der DB."""
+        clean_id = (account_id or "").strip()
+        clean_api_key = (raw_api_key or "").strip()
+        if not clean_id:
+            raise StorageError("Konto-ID darf zum Speichern des Resend API-Keys nicht leer sein.")
+        if not clean_api_key:
+            self.delete_account_resend_api_key(clean_id)
+            return
+        encrypted = encrypt_secret(
+            clean_api_key,
+            encryption_key,
+            purpose=RESEND_API_KEY_PURPOSE,
+        )
+        self.set_setting(_resend_key_setting_name(clean_id), encrypted)
+
+    def delete_account_resend_api_key(self, account_id: str) -> None:
+        """Entfernt einen gespeicherten kontospezifischen Resend API-Key."""
+        clean_id = (account_id or "").strip()
+        if not clean_id:
+            return
+        self._executor.execute(
+            "DELETE FROM app_settings WHERE key = ?",
+            (_resend_key_setting_name(clean_id),),
+        )
+
+    def has_account_resend_api_key(self, account_id: str) -> bool:
+        """Prüft, ob für das Konto ein eigener verschlüsselter Resend API-Key gespeichert ist."""
+        clean_id = (account_id or "").strip()
+        if not clean_id:
+            return False
+        return bool(self.get_setting(_resend_key_setting_name(clean_id)).strip())
+
     def load_runtime_settings(
         self,
         base: AppSettings,
         *,
         account_id: str | None = None,
     ) -> AppSettings:
-        """Lädt nicht-geheime Laufzeiteinstellungen (pro Konto mit globalem Fallback)."""
+        """Lädt Laufzeiteinstellungen inkl. automatischer Konto-E-Mail und eigenem Resend-Key."""
         res = self._executor.execute("SELECT key, value FROM app_settings")
-        if not res.rows:
-            return base
-
-        stored = {str(r["key"]): str(r["value"]) for r in res.rows}
+        stored = {str(r["key"]): str(r["value"]) for r in res.rows} if res.rows else {}
         clean_acct = (account_id or "").strip()
+
+        account_rec = self.get_google_account(clean_acct) if clean_acct else None
+        resolved_email_to = (
+            account_rec.email.strip()
+            if (account_rec is not None and account_rec.email.strip())
+            else ""
+        )
+
+        resolved_resend_key = base.resend_api_key
+        if clean_acct and base.has_oauth_encryption_configured:
+            enc_blob = stored.get(_resend_key_setting_name(clean_acct), "").strip()
+            if enc_blob:
+                try:
+                    resolved_resend_key = decrypt_secret(
+                        enc_blob,
+                        base.oauth_encryption_key,
+                        purpose=RESEND_API_KEY_PURPOSE,
+                    )
+                except GoogleAuthError:
+                    logger.warning(
+                        "Resend API-Key für Konto '%s' konnte nicht entschlüsselt werden.",
+                        clean_acct,
+                    )
 
         def _lookup_raw(key: str) -> str | None:
             if clean_acct and key in _ACCOUNT_SCOPED_SETTINGS:
@@ -800,7 +866,8 @@ class SqlBotRepository:
                 "drive_staging_folder_id", base.drive_staging_folder_id
             ),
             email_provider=provider,
-            email_to=_pick_str("email_to", base.email_to),
+            resend_api_key=resolved_resend_key,
+            email_to=resolved_email_to or _pick_str("email_to", base.email_to),
             email_from=_pick_str("email_from", base.email_from) or base.email_from,
             smtp_host=_pick_str("smtp_host", base.smtp_host),
             smtp_port=_pick_int("smtp_port", base.smtp_port),
@@ -1026,6 +1093,7 @@ class SqlBotRepository:
         if not clean_id:
             return
         self.revoke_web_sessions_for_account(clean_id)
+        self.delete_account_resend_api_key(clean_id)
         self._executor.execute("DELETE FROM google_accounts WHERE account_id = ?", (clean_id,))
         remaining = self.list_google_accounts()
         if remaining and not any(acc.is_active for acc in remaining):
