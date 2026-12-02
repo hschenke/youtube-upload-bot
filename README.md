@@ -17,7 +17,7 @@ Streamlit Cloud Web-App (Desktop & Mobile-First Top-Bar)
    ├─► Queue-Karten mit Video-Thumbnail, Aufnahme-Datum & Drive-Videolink
    └─► Zeitplan & Non-Secret Settings je Google-Konto in Turso DB
 
-Google Cloud Scheduler (`*/15 * * * *` -> GitHub `workflow_dispatch` mit `respect_schedule=true`)
+cron-job.org (`*/15 * * * *` -> GitHub `workflow_dispatch` mit `respect_schedule=true`)
    ├─► Endpunkt: `POST https://api.github.com/repos/hschenke/youtube-upload-bot/actions/workflows/upload_videos.yaml/dispatches`
    ├─► Body: `{"ref":"main","inputs":{"respect_schedule":"true"}}`
    ├─► Prüft DB-Zeitplan je Kanal via `--check-due` und lädt einmal täglich zur konfigurierten Uhrzeit hoch
