@@ -71,6 +71,17 @@ _APP_CSS = """
         color: #FF8FA3;
         margin-bottom: 4px;
     }
+    .ytbot-pos-badge {
+        display: inline-block;
+        padding: 2px 10px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 700;
+        background: rgba(148, 163, 184, 0.14);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        color: #CBD5E1;
+        margin-bottom: 4px;
+    }
     .ytbot-cross-badge {
         display: inline-block;
         padding: 4px 10px;

@@ -131,14 +131,20 @@ class TemplateVideoMetadataGenerator:
     ) -> GeneratedVideoMetadata:
         stem = Path(video.filename).stem.replace("_", " ").replace("-", " ").strip()
         date_hint = (video.recorded_at or "")[:10]
+        loc_hint = (video.location_name or "").strip()
         base_title = stem or "Clip"
+        if loc_hint and loc_hint.lower() not in base_title.lower():
+            base_title = f"{base_title} - {loc_hint}"
         title = f"{base_title} ({date_hint})" if date_hint and len(base_title) < 60 else base_title
 
-        description = (
-            f"Recorded on {date_hint}."
-            if date_hint
-            else f"Uploaded automatically with profile '{profile.display_name}'."
-        )
+        desc_parts: list[str] = []
+        if loc_hint:
+            desc_parts.append(f"Filmed in {loc_hint}.")
+        if date_hint:
+            desc_parts.append(f"Recorded on {date_hint}.")
+        if not desc_parts:
+            desc_parts.append(f"Uploaded automatically with profile '{profile.display_name}'.")
+        description = " ".join(desc_parts)
         raw = GeneratedVideoMetadata(
             title=sanitize_youtube_title(title),
             description=description,
@@ -273,13 +279,20 @@ class GeminiVideoMetadataGenerator:
     @staticmethod
     def _build_prompt(video: VideoQueueItem, profile: UploadProfile) -> str:
         req_tags = ", ".join(profile.required_hashtags) if profile.required_hashtags else "none"
+        location_info = (
+            video.location_name.strip()
+            if video.location_name and video.location_name.strip()
+            else "unknown (include in title & description only if clearly recognizable from visuals/audio, otherwise omit)"
+        )
         return (
             f"{profile.ai_prompt.strip()}\n\n"
             f"Video context:\n"
             f"- Original filename: {video.filename}\n"
             f"- Recorded at: {video.recorded_at or 'unknown'}\n"
+            f"- Filming location: {location_info}\n"
             f"- Duration (seconds): {video.duration_seconds or 'unknown'}\n"
             f"- Target language: {profile.language}\n"
             f"- Required hashtags to include: {req_tags}\n"
-            f"Constraints: Title max 95 chars, no '<' or '>', hashtags as #Tag list."
+            f"Constraints: Title max 95 chars, no '<' or '>', hashtags as #Tag list. "
+            f"If a filming location is known or clearly recognizable, include it naturally in both the title and description."
         )

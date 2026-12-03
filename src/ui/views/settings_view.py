@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import time, timedelta
+from dataclasses import replace
 
 import streamlit as st
 
-from src.config.constants import SUPPORTED_SCHEDULE_TIMEZONES
+from src.config.constants import FULL_HOUR_UPLOAD_OPTIONS, SUPPORTED_SCHEDULE_TIMEZONES
 from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
@@ -15,18 +15,12 @@ from src.security.google_oauth import GoogleWebOAuthFlow
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
 from src.ui.state import invalidate_app_cache
-from src.worker.schedule import normalize_daily_time
+from src.worker.schedule import normalize_full_hour_time
 
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 _SETTINGS_FLASH_KEY = "ytbot_settings_flash"
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
-
-
-def _parse_time_value(raw_hhmm: str) -> time:
-    norm = normalize_daily_time(raw_hhmm)
-    hour, minute = (int(part) for part in norm.split(":"))
-    return time(hour=hour, minute=minute)
 
 
 def _render_google_accounts_section(
@@ -122,10 +116,7 @@ def _render_runtime_settings_section(
     has_own_resend_key = repository.has_account_resend_api_key(current_account.account_id)
 
     with st.container(border=True):
-        st.subheader(f"Zeitplan & Einstellungen ({channel_title})")
-        st.caption(
-            f"Alle Einstellungen unten gelten gezielt für **{current_account.email}**."
-        )
+        st.subheader(f"Einstellungen ({channel_title})")
 
         tz_options = list(SUPPORTED_SCHEDULE_TIMEZONES)
         if settings.schedule_timezone and settings.schedule_timezone not in tz_options:
@@ -136,58 +127,45 @@ def _render_runtime_settings_section(
             else 0
         )
 
+        hour_options = list(FULL_HOUR_UPLOAD_OPTIONS)
+        norm_hour = normalize_full_hour_time(settings.daily_upload_time)
+        hour_idx = hour_options.index(norm_hour) if norm_hour in hour_options else 0
+
         models = list(settings.allowed_models)
         model_idx = models.index(settings.gemini_model) if settings.gemini_model in models else 0
 
         with st.form(f"runtime_settings_form_{current_account.account_id}"):
-            st.markdown("**⏰ Täglicher Auto-Upload**")
             auto_upload_enabled = st.checkbox(
-                "Automatischer täglicher Upload aktiv (lädt 1 Video/Tag, ältestes zuerst)",
+                "Automatischer täglicher Upload",
                 value=settings.auto_upload_enabled,
             )
             s1, s2 = st.columns(2)
-            daily_time_val = s1.time_input(
-                "Tägliche Upload-Uhrzeit",
-                value=_parse_time_value(settings.daily_upload_time),
-                step=timedelta(minutes=15),
+            daily_time_str = s1.selectbox(
+                "Upload-Uhrzeit",
+                options=hour_options,
+                index=hour_idx,
             )
             schedule_timezone = s2.selectbox("Zeitzone", options=tz_options, index=tz_idx)
 
-            st.divider()
             c1, c2 = st.columns(2)
             gemini_model = c1.selectbox("Gemini Modell", options=models, index=model_idx)
             staging_name = c2.text_input(
-                "Drive Staging-Ordnername",
+                "Drive Staging-Ordner",
                 value=settings.drive_staging_folder_name,
             )
 
             st.divider()
-            st.markdown("**📧 E-Mail-Benachrichtigungen (Resend)**")
-            st.caption(
-                f"Empfänger: **{current_account.email}** (automatisch aktives Google-Konto) • "
-                "Provider: **Resend**"
-            )
-            if has_own_resend_key:
-                st.caption("🔐 Eigener Resend API-Key für dieses Konto ist verschlüsselt gespeichert.")
-            elif settings.resend_api_key:
-                st.caption("🔑 Nutzt aktuell den globalen Resend API-Key aus den Secrets.")
-            else:
-                st.caption("⚠️ Kein Resend API-Key hinterlegt – bitte unten eintragen.")
-
-            resend_key_input = st.text_input(
-                "Resend API-Key für dieses Konto",
+            st.markdown("**📧 E-Mail (Resend)**")
+            c_key, c_test = st.columns([3.0, 1.2], vertical_alignment="bottom")
+            resend_key_input = c_key.text_input(
+                "Resend API-Key",
                 value="",
                 type="password",
-                placeholder="re_... (leer lassen = aktuellen Key behalten)",
+                placeholder=(
+                    "Gespeichert — neu eingeben zum Ändern" if has_own_resend_key else "re_..."
+                ),
             )
-            clear_own_key = (
-                st.checkbox(
-                    "Eigenen Resend API-Key entfernen (globalen Secret-Key nutzen)",
-                    value=False,
-                )
-                if has_own_resend_key
-                else False
-            )
+            test_mail_clicked = c_test.form_submit_button("📧 Test-E-Mail", width="stretch")
 
             cb1, cb2, cb3 = st.columns(3)
             notify_upload = cb1.checkbox("Mail bei Upload", value=settings.notify_on_upload)
@@ -196,24 +174,37 @@ def _render_runtime_settings_section(
 
             with st.expander("Erweitert"):
                 e1, e2 = st.columns(2)
-                email_from = e1.text_input("Absender (EMAIL_FROM)", value=settings.email_from)
-                streamlit_url = e2.text_input(
-                    "Streamlit App-URL (Redirect & Mail-Link)",
-                    value=settings.streamlit_app_url,
-                )
+                email_from = e1.text_input("Absender", value=settings.email_from)
+                streamlit_url = e2.text_input("App-URL", value=settings.streamlit_app_url)
 
             submitted = st.form_submit_button(
-                "💾 Einstellungen speichern",
+                "💾 Speichern",
                 type="primary",
                 width="stretch",
             )
 
+        mail_status = st.container()
+        if test_mail_clicked:
+            clean_new_key = resend_key_input.strip()
+            test_settings = (
+                replace(settings, resend_api_key=clean_new_key) if clean_new_key else settings
+            )
+            if not test_settings.has_email_configured:
+                mail_status.error("Kein Resend API-Key hinterlegt.")
+            else:
+                with mail_status, st.spinner("Sende Test-E-Mail..."):
+                    ok, msg = EmailNotificationChannel(test_settings).send_test_email()
+                if ok:
+                    mail_status.success(msg)
+                else:
+                    mail_status.error(msg)
+            return
+
         if submitted:
-            formatted_time = daily_time_val.strftime("%H:%M")
             repository.save_runtime_settings(
                 {
                     "auto_upload_enabled": "true" if auto_upload_enabled else "false",
-                    "daily_upload_time": formatted_time,
+                    "daily_upload_time": str(daily_time_str),
                     "schedule_timezone": schedule_timezone,
                     "gemini_model": gemini_model,
                     "drive_staging_folder_name": staging_name.strip() or "youtube-upload-bot-staging",
@@ -237,26 +228,10 @@ def _render_runtime_settings_section(
                     clean_new_key,
                     settings.oauth_encryption_key,
                 )
-            elif clear_own_key:
-                repository.delete_account_resend_api_key(current_account.account_id)
 
             invalidate_app_cache()
             st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Einstellungen gespeichert.")
             st.rerun()
-
-        test_mail_clicked = st.button(
-            f"📧 Test-E-Mail an {current_account.email} senden",
-            width="stretch",
-            disabled=not settings.has_email_configured,
-        )
-        mail_status = st.container()
-        if test_mail_clicked:
-            with mail_status, st.spinner(f"Sende Test-E-Mail an {current_account.email}..."):
-                ok, msg = EmailNotificationChannel(settings).send_test_email()
-            if ok:
-                mail_status.success(msg)
-            else:
-                mail_status.error(msg)
 
 
 def render_settings_view(

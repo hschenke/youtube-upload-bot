@@ -42,6 +42,7 @@ from src.media.probe import (
     compute_file_sha256,
     extract_video_thumbnail_b64,
     probe_video_file,
+    resolve_probe_location_name,
 )
 from src.notifications.email_channel import EmailNotificationChannel
 from src.security.google_oauth import GoogleOAuthCredentialProvider
@@ -52,14 +53,18 @@ logger = logging.getLogger(__name__)
 _AUTO_SHORTS_PROMPT = (
     "Analyze the uploaded vertical video (audio and visuals) and create an engaging, "
     "concise YouTube Shorts title, a natural short description, and 4 to 6 relevant "
-    "discoverable hashtags in English. Capture the core action, mood, or location "
-    "without clickbait or false claims."
+    "discoverable hashtags in English. Capture the core action, mood, or location without "
+    "clickbait or false claims. If a filming location is given in context or clearly "
+    "recognizable from visuals/landmarks/signs/audio, weave it naturally into BOTH the title "
+    "and description; never invent a location."
 )
 
 _AUTO_STANDARD_PROMPT = (
     "Analyze the uploaded video (audio and visuals) and write a clear, descriptive "
     "YouTube title, an informative 2-3 sentence description, and 4 to 8 relevant "
-    "discoverable hashtags in English without clickbait or false claims."
+    "discoverable hashtags in English without clickbait or false claims. If a filming location "
+    "is given in context or clearly recognizable from visuals/landmarks/signs/audio, weave it "
+    "naturally into BOTH the title and description; never invent a location."
 )
 
 
@@ -269,6 +274,7 @@ class UploadPipelineService:
                         continue
                     probe_res = self._try_probe(local_path)
                     thumb_b64 = self._try_extract_thumbnail(local_path)
+                    location_name = resolve_probe_location_name(probe_res)
                     drive_file = self._drive.upload_video_file(
                         local_path,
                         filename=item.filename,
@@ -289,6 +295,7 @@ class UploadPipelineService:
                         fps=probe_res.fps if probe_res else item.fps,
                         content_sha256=sha256_hex,
                         thumbnail_b64=thumb_b64,
+                        location_name=location_name,
                     )
                     imported += 1
                     imported_names.append(item.filename)
@@ -306,6 +313,17 @@ class UploadPipelineService:
             tuple(imported_names),
             tuple(imported_ids),
         )
+
+    def delete_queued_video(self, video_id: str) -> bool:
+        """Verschiebt die Staging-Kopie in Drive in den Papierkorb und löscht den DB-Eintrag."""
+        video = self._repo.get_video_by_id(video_id)
+        if video is None:
+            return False
+        if self._account_id and video.account_id and video.account_id != self._account_id:
+            return False
+        if video.drive_file_id and not video.drive_trashed:
+            self._trash_drive_copy_safely(video.drive_file_id)
+        return self._repo.delete_video(video.id)
 
     def sync_drive_queue(self) -> tuple[int, int]:
         """Synchronisiert alle Videos aus dem Drive-Staging-Ordner in die Queue-Tabelle."""
@@ -508,6 +526,11 @@ class UploadPipelineService:
                 thumb_b64 = (
                     None if candidate.thumbnail_b64 else self._try_extract_thumbnail(local_path)
                 )
+                resolved_location = (
+                    candidate.location_name
+                    if candidate.location_name
+                    else resolve_probe_location_name(probe_res)
+                )
                 self._repo.update_probe_metadata(
                     candidate.id,
                     width=probe_res.display_width,
@@ -517,6 +540,7 @@ class UploadPipelineService:
                     content_sha256=sha256_hex,
                     recorded_at=probe_res.creation_time,
                     thumbnail_b64=thumb_b64,
+                    location_name=resolved_location,
                 )
                 refreshed = self._repo.get_video_by_id(candidate.id) or candidate
 

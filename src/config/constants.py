@@ -103,7 +103,7 @@ WEB_SESSION_TTL_SECONDS = 30 * 24 * 3600
 WEB_SESSION_COOKIE_PURPOSE = b"web_session_cookie_v1"
 RESEND_API_KEY_PURPOSE = b"resend_api_key_v1"
 
-# --- Täglicher Auto-Upload Zeitplan ---
+# --- Täglicher Auto-Upload Zeitplan & Anzeige ---
 DEFAULT_DAILY_UPLOAD_TIME = "18:00"
 DEFAULT_SCHEDULE_TIMEZONE = "Europe/Berlin"
 SUPPORTED_SCHEDULE_TIMEZONES: tuple[str, ...] = (
@@ -112,3 +112,10 @@ SUPPORTED_SCHEDULE_TIMEZONES: tuple[str, ...] = (
     "Europe/Zurich",
     "UTC",
 )
+FULL_HOUR_UPLOAD_OPTIONS: tuple[str, ...] = tuple(f"{hour:02d}:00" for hour in range(24))
+DISPLAY_DATETIME_FORMAT = "%d.%m.%Y - %H:%M"
+
+# --- Reverse Geocoding (OpenStreetMap Nominatim) ---
+NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
+GEOCODING_TIMEOUT_SECONDS = 10.0
+GEOCODING_USER_AGENT = "YouTubeUploadBot/0.8 (https://github.com/hschenke/youtube-upload-bot)"

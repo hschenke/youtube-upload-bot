@@ -261,5 +261,18 @@ def test_full_pipeline_chronological_auto_shorts_and_unrestricted_landscape(
         empty_run = service.run_scheduled_upload(dry_run=False)
         assert empty_run.status == RunStatus.EMPTY
         assert notifier.empty_calls == 1
+
+        # 6. delete_queued_video wirft Drive-Kopie in den Papierkorb und entfernt Queue-Eintrag
+        extra = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_del_1",
+                filename="to_delete.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+            )
+        )
+        assert service.delete_queued_video(extra.id) is True
+        assert "drv_del_1" in drive.trashed
+        assert repo.get_video_by_id(extra.id) is None
     finally:
         repo.close()

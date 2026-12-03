@@ -115,6 +115,8 @@ def row_to_video_queue_item(row: Mapping[str, Any]) -> VideoQueueItem:
         uploaded_at=str(row["uploaded_at"]) if row.get("uploaded_at") else None,
         updated_at=str(row.get("updated_at") or ""),
         account_id=str(row.get("account_id") or ""),
+        queue_order=_opt_int(row.get("queue_order")),
+        location_name=str(row["location_name"]) if row.get("location_name") else None,
     )
 
 

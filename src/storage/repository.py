@@ -118,6 +118,10 @@ class SqlBotRepository:
             migrations.append(
                 ("ALTER TABLE video_queue ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", ())
             )
+        if "queue_order" not in q_cols:
+            migrations.append(("ALTER TABLE video_queue ADD COLUMN queue_order INTEGER", ()))
+        if "location_name" not in q_cols:
+            migrations.append(("ALTER TABLE video_queue ADD COLUMN location_name TEXT", ()))
         if "account_id" not in r_cols:
             migrations.append(
                 ("ALTER TABLE upload_runs ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", ())
@@ -316,10 +320,12 @@ class SqlBotRepository:
         fps: float | None = None,
         content_sha256: str | None = None,
         thumbnail_b64: str | None = None,
+        location_name: str | None = None,
     ) -> VideoQueueItem:
         """Synchronisiert eine Drive-Staging-Datei idempotent in `video_queue`."""
         now = utc_now_iso()
         clean_account_id = (account_id or "").strip()
+        clean_location = (location_name or "").strip() or None
         existing = self.get_video_by_drive_id(drive_file.drive_file_id)
         eff_width = width if width is not None else drive_file.width
         eff_height = height if height is not None else drive_file.height
@@ -341,8 +347,8 @@ class SqlBotRepository:
                     id, drive_file_id, filename, mime_type, photos_media_id, content_sha256,
                     size_bytes, width, height, duration_seconds, fps, orientation,
                     recorded_at, imported_at, status, drive_web_url, thumbnail_b64,
-                    drive_trashed, updated_at, account_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    drive_trashed, updated_at, account_id, location_name
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id,
@@ -365,6 +371,7 @@ class SqlBotRepository:
                     1 if drive_file.trashed else 0,
                     now,
                     clean_account_id,
+                    clean_location,
                 ),
             )
             created = self.get_video_by_id(new_id)
@@ -395,6 +402,7 @@ class SqlBotRepository:
                 thumbnail_b64 = COALESCE(?, thumbnail_b64),
                 drive_trashed = ?,
                 account_id = CASE WHEN account_id = '' THEN ? ELSE account_id END,
+                location_name = COALESCE(?, location_name),
                 updated_at = ?
             WHERE id = ?
             """,  # noqa: S608
@@ -415,6 +423,7 @@ class SqlBotRepository:
                 thumbnail_b64,
                 1 if drive_file.trashed else 0,
                 clean_account_id,
+                clean_location,
                 now,
                 existing.id,
             ),
@@ -435,8 +444,10 @@ class SqlBotRepository:
         content_sha256: str,
         recorded_at: str | None = None,
         thumbnail_b64: str | None = None,
+        location_name: str | None = None,
     ) -> None:
         orientation = infer_orientation(width, height)
+        clean_location = (location_name or "").strip() or None
         self._executor.execute(
             """
             UPDATE video_queue SET
@@ -448,6 +459,7 @@ class SqlBotRepository:
                 content_sha256 = ?,
                 recorded_at = COALESCE(recorded_at, ?),
                 thumbnail_b64 = COALESCE(?, thumbnail_b64),
+                location_name = COALESCE(location_name, ?),
                 updated_at = ?
             WHERE id = ?
             """,
@@ -460,6 +472,7 @@ class SqlBotRepository:
                 content_sha256,
                 recorded_at,
                 thumbnail_b64,
+                clean_location,
                 utc_now_iso(),
                 video_id,
             ),
@@ -471,13 +484,14 @@ class SqlBotRepository:
         *,
         account_id: str | None = None,
     ) -> list[VideoQueueItem]:
-        """Liefert wartende Videos streng chronologisch nach Aufnahmedatum (ältestes zuerst)."""
+        """Liefert wartende Videos sortiert nach `queue_order` und Aufnahmedatum (ältestes zuerst)."""
         if account_id is not None:
             res = self._executor.execute(
                 """
                 SELECT * FROM video_queue
                 WHERE status = ? AND account_id = ?
-                ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+                ORDER BY CASE WHEN queue_order IS NULL THEN 1 ELSE 0 END ASC,
+                    queue_order ASC, COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
                 LIMIT ?
                 """,
                 (VideoQueueStatus.QUEUED.value, account_id, int(limit)),
@@ -487,12 +501,51 @@ class SqlBotRepository:
                 """
                 SELECT * FROM video_queue
                 WHERE status = ?
-                ORDER BY COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+                ORDER BY CASE WHEN queue_order IS NULL THEN 1 ELSE 0 END ASC,
+                    queue_order ASC, COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
                 LIMIT ?
                 """,
                 (VideoQueueStatus.QUEUED.value, int(limit)),
             )
         return [row_to_video_queue_item(row) for row in res.rows]
+
+    def move_queued_video(
+        self,
+        video_id: str,
+        direction: str,
+        *,
+        account_id: str | None = None,
+    ) -> bool:
+        """Verschiebt ein Queue-Video um eine Position nach oben (`up`) oder unten (`down`)."""
+        clean_dir = direction.strip().lower()
+        if clean_dir not in {"up", "down"}:
+            raise ValueError(f"Ungültige Richtung '{direction}' (erlaubt: up/down).")
+
+        ordered = self.list_queued_chronological(limit=1000, account_id=account_id)
+        idx = next((i for i, item in enumerate(ordered) if item.id == video_id), None)
+        if idx is None:
+            return False
+
+        swap_idx = idx - 1 if clean_dir == "up" else idx + 1
+        if swap_idx < 0 or swap_idx >= len(ordered):
+            return False
+
+        ordered[idx], ordered[swap_idx] = ordered[swap_idx], ordered[idx]
+        now = utc_now_iso()
+        statements = [
+            (
+                "UPDATE video_queue SET queue_order = ?, updated_at = ? WHERE id = ?",
+                ((pos + 1) * 10, now, item.id),
+            )
+            for pos, item in enumerate(ordered)
+        ]
+        self._executor.execute_batch(statements)
+        return True
+
+    def delete_video(self, video_id: str) -> bool:
+        """Löscht einen Queue-Eintrag dauerhaft aus `video_queue`."""
+        res = self._executor.execute("DELETE FROM video_queue WHERE id = ?", (video_id,))
+        return res.affected_rows > 0
 
     def list_videos(
         self,

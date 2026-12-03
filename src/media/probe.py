@@ -5,19 +5,29 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import math
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from src.config.constants import (
     FFMPEG_THUMBNAIL_TIMEOUT_SECONDS,
     FFPROBE_TIMEOUT_SECONDS,
+    GEOCODING_TIMEOUT_SECONDS,
+    GEOCODING_USER_AGENT,
     HASH_CHUNK_SIZE_BYTES,
     MAX_THUMBNAIL_BYTES,
+    NOMINATIM_REVERSE_URL,
     THUMBNAIL_MAX_WIDTH,
 )
 from src.domain.exceptions import MediaProbeError
 from src.domain.models import MediaProbeResult
+
+_ISO6709_RE = re.compile(r"^\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def compute_file_sha256(file_path: Path) -> str:
@@ -104,6 +114,7 @@ def parse_ffprobe_payload(payload: dict[str, Any], file_size_bytes: int = 0) -> 
     fmt_tags = fmt.get("tags") if isinstance(fmt.get("tags"), dict) else {}
     stream_tags = video_stream.get("tags") if isinstance(video_stream.get("tags"), dict) else {}
     creation_time = fmt_tags.get("creation_time") or stream_tags.get("creation_time")
+    loc_lat, loc_lon, loc_name = _extract_location_tags(fmt_tags, stream_tags)
 
     fps = _parse_fps(video_stream.get("avg_frame_rate")) or _parse_fps(
         video_stream.get("r_frame_rate")
@@ -121,7 +132,121 @@ def parse_ffprobe_payload(payload: dict[str, Any], file_size_bytes: int = 0) -> 
         has_audio=has_audio,
         creation_time=str(creation_time) if creation_time else None,
         file_size_bytes=file_size_bytes,
+        location_lat=loc_lat,
+        location_lon=loc_lon,
+        location_name=loc_name,
     )
+
+
+def parse_iso6709_location(raw: str | None) -> tuple[float, float] | None:
+    """Parst ISO-6709-Koordinaten (z. B. `+52.5200+013.4050/`) mit Bereichsvalidierung."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    match = _ISO6709_RE.match(cleaned)
+    if match is None:
+        return None
+    try:
+        lat = float(match.group(1))
+        lon = float(match.group(2))
+    except ValueError:
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+    return lat, lon
+
+
+def _extract_location_tags(
+    fmt_tags: dict[str, Any],
+    stream_tags: dict[str, Any],
+) -> tuple[float | None, float | None, str | None]:
+    lowered: dict[str, str] = {}
+    for source in (stream_tags, fmt_tags):
+        for key, value in source.items():
+            if value is not None:
+                lowered[str(key).strip().lower()] = str(value).strip()
+
+    raw_name = lowered.get("com.apple.quicktime.location.name") or lowered.get("location_name")
+    clean_name = _CONTROL_CHARS_RE.sub("", raw_name).strip()[:120] if raw_name else None
+
+    for coord_key in (
+        "com.apple.quicktime.location.iso6709",
+        "location",
+        "location-eng",
+        "xyz",
+    ):
+        coords = parse_iso6709_location(lowered.get(coord_key))
+        if coords is not None:
+            return coords[0], coords[1], clean_name or None
+    return None, None, clean_name or None
+
+
+def reverse_geocode_location(lat: float, lon: float) -> str | None:
+    """Löst GPS-Koordinaten best-effort über OpenStreetMap Nominatim zu einem Ortsnamen auf."""
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+
+    try:
+        resp = requests.get(
+            NOMINATIM_REVERSE_URL,
+            params={
+                "format": "jsonv2",
+                "lat": f"{lat:.5f}",
+                "lon": f"{lon:.5f}",
+                "zoom": "10",
+                "accept-language": "en",
+            },
+            headers={"User-Agent": GEOCODING_USER_AGENT},
+            timeout=GEOCODING_TIMEOUT_SECONDS,
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+    except (requests.RequestException, ValueError):
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+
+    address = payload.get("address")
+    parts: list[str] = []
+    if isinstance(address, dict):
+        place = (
+            address.get("city")
+            or address.get("town")
+            or address.get("village")
+            or address.get("municipality")
+            or address.get("county")
+        )
+        state = address.get("state")
+        country = address.get("country")
+        for item in (place, state, country):
+            cleaned = _CONTROL_CHARS_RE.sub("", str(item or "")).strip()
+            if cleaned and cleaned not in parts:
+                parts.append(cleaned)
+
+    if not parts:
+        display_name = _CONTROL_CHARS_RE.sub("", str(payload.get("display_name") or "")).strip()
+        if display_name:
+            parts = [seg.strip() for seg in display_name.split(",")[:2] if seg.strip()]
+
+    joined = ", ".join(parts).strip()
+    return joined[:120] if joined else None
+
+
+def resolve_probe_location_name(probe: MediaProbeResult | None) -> str | None:
+    """Liefert den Ortsnamen aus Probe-Metadaten oder löst GPS-Koordinaten per Geocoding auf."""
+    if probe is None:
+        return None
+    if probe.location_name and probe.location_name.strip():
+        return probe.location_name.strip()[:120]
+    if probe.location_lat is not None and probe.location_lon is not None:
+        return reverse_geocode_location(probe.location_lat, probe.location_lon)
+    return None
 
 
 def probe_video_file(video_path: Path) -> MediaProbeResult:

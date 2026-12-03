@@ -171,7 +171,7 @@ def test_chronological_queue_ordering_and_legacy_column_migration(
     try:
         cols_res = repo._executor.execute("PRAGMA table_info(video_queue)")
         col_names = {str(r["name"]) for r in cols_res.rows}
-        assert {"drive_web_url", "thumbnail_b64"} <= col_names
+        assert {"drive_web_url", "thumbnail_b64", "queue_order", "location_name"} <= col_names
 
         # Neueres Video zuerst importieren, älteres danach -> Queue muss ältestes zuerst liefern
         repo.upsert_staged_video(
@@ -181,7 +181,8 @@ def test_chronological_queue_ordering_and_legacy_column_migration(
                 mime_type="video/mp4",
                 size_bytes=2000,
                 original_created_at="2026-09-10T10:00:00Z",
-            )
+            ),
+            location_name="Hamburg, Germany",
         )
         repo.upsert_staged_video(
             DriveVideoFile(
@@ -196,5 +197,15 @@ def test_chronological_queue_ordering_and_legacy_column_migration(
         ordered = repo.list_queued_chronological()
         assert [v.filename for v in ordered] == ["older.mp4", "newer.mp4"]
         assert ordered[0].drive_web_url == "https://drive.google.com/file/d/drv_older/view"
+        assert ordered[1].location_name == "Hamburg, Germany"
+
+        # Verschieben (`down` / `up`) persistiert in queue_order
+        assert repo.move_queued_video(ordered[0].id, "down") is True
+        reordered = repo.list_queued_chronological()
+        assert [v.filename for v in reordered] == ["newer.mp4", "older.mp4"]
+        assert repo.move_queued_video(reordered[0].id, "up") is False
+
+        assert repo.delete_video(reordered[0].id) is True
+        assert [v.filename for v in repo.list_queued_chronological()] == ["older.mp4"]
     finally:
         repo.close()

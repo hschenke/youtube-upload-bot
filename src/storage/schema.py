@@ -64,7 +64,9 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         error_message TEXT,
         uploaded_at TEXT,
         updated_at TEXT NOT NULL,
-        account_id TEXT NOT NULL DEFAULT ''
+        account_id TEXT NOT NULL DEFAULT '',
+        queue_order INTEGER,
+        location_name TEXT
     )
     """,
     """

@@ -229,6 +229,10 @@ def run_streamlit_app() -> None:
     if selected_page == "🎬 Queue":
         render_queue_view(account_settings, repository, current_account, accounts)
     elif selected_page == "📺 Historie":
-        render_history_view(repository, current_account)
+        render_history_view(
+            repository,
+            current_account,
+            tz_name=account_settings.schedule_timezone,
+        )
     else:
         render_settings_view(account_settings, repository, current_account, accounts)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 import streamlit as st
@@ -24,6 +25,7 @@ from src.media.probe import (
     compute_file_sha256,
     extract_video_thumbnail_b64,
     probe_video_file,
+    resolve_probe_location_name,
 )
 from src.security.google_oauth import GoogleOAuthCredentialProvider
 from src.security.sanitization import (
@@ -36,13 +38,14 @@ from src.storage.repository import SqlBotRepository
 from src.ui.formatters import (
     decode_thumbnail_bytes,
     format_bytes,
+    format_datetime_display,
     format_duration,
     format_recorded_at,
     format_resolution,
     format_status_badge,
 )
 from src.worker.pipeline import ImportSummary, UploadPipelineService, is_video_short
-from src.worker.schedule import get_local_today_str
+from src.worker.schedule import compute_scheduled_upload_datetimes, get_local_today_str
 
 _PICKER_SESSION_KEY = "ytbot_queue_picker_session"
 _QUEUE_SOURCE_KEY = "ytbot_queue_import_source"
@@ -165,10 +168,6 @@ def _render_google_photos_importer(
     current_account: GoogleAccountRecord,
     accounts: list[GoogleAccountRecord],
 ) -> None:
-    st.caption(
-        "💡 Tipp: Im Google-Fotos-Fenster oben **Videos** eingeben und **Fertig** klicken – "
-        "danach landen alle gewählten Videos automatisch chronologisch in der Queue."
-    )
     account_map = {acc.account_id: acc for acc in accounts}
     account_map.setdefault(current_account.account_id, current_account)
     picker_state = _read_active_picker_state(current_account)
@@ -381,6 +380,7 @@ def _render_pc_uploader(
                     except BotError:
                         probe_res = None
                     thumb_b64 = extract_video_thumbnail_b64(target)
+                    location_name = resolve_probe_location_name(probe_res)
                     drive_file = drive.upload_video_file(
                         target,
                         filename=safe_name,
@@ -397,6 +397,7 @@ def _render_pc_uploader(
                         fps=probe_res.fps if probe_res else None,
                         content_sha256=sha256_hex,
                         thumbnail_b64=thumb_b64 or drive.download_thumbnail_b64(drive_file.thumbnail_link),
+                        location_name=location_name,
                     )
                     imported += 1
 
@@ -442,25 +443,16 @@ def _render_controls_card(
     current_account: GoogleAccountRecord,
 ) -> None:
     with st.container(border=True):
-        st.subheader("⏱️ Automatischer Upload & Steuerung")
+        st.subheader("⏱️ Upload & Steuerung")
 
         today_local = get_local_today_str(settings)
-        channel_lbl = _account_label(current_account)
         if settings.auto_upload_enabled:
-            ran_note = (
-                f" • ✅ Heute ({today_local}) bereits gelaufen"
-                if settings.last_auto_upload_date == today_local
-                else ""
-            )
+            ran_note = " • ✅ Heute gelaufen" if settings.last_auto_upload_date == today_local else ""
             st.caption(
-                f"📺 **{channel_lbl}** • ⏰ Täglich ab **{settings.daily_upload_time} Uhr** "
-                f"({settings.schedule_timezone}) — ältestes Video zuerst "
-                f"(Hochkant ≤ 180s als Short, Querformat ohne Einschränkungen){ran_note}."
+                f"⏰ Täglich {settings.daily_upload_time} ({settings.schedule_timezone}){ran_note}"
             )
         else:
-            st.caption(
-                f"📺 **{channel_lbl}** • ⏸️ Automatischer Upload ist pausiert (unter **⚙️ Settings** aktivierbar)."
-            )
+            st.caption("⏸️ Auto-Upload pausiert")
 
         col_live, col_dry, col_sync = st.columns(3, vertical_alignment="center")
         live_clicked = col_live.button(
@@ -523,11 +515,18 @@ def _render_controls_card(
                     st.rerun()
 
 
-def _render_queue_item_card(video: VideoQueueItem, position: int) -> bool:
-    """Rendert ein Queue-Video mit Thumbnail, Link & Aktionen ohne Status im Column-Layout."""
+def _render_queue_item_card(
+    video: VideoQueueItem,
+    position: int,
+    total_count: int,
+    scheduled_dt: datetime,
+    settings: AppSettings,
+) -> str | None:
+    """Rendert ein Queue-Video mit Thumbnail, Upload-Zeitpunkt, Verschieben & Löschen."""
+    action: str | None = None
     with st.container(border=True):
         col_thumb, col_info, col_actions = st.columns(
-            [0.9, 3.1, 1.3],
+            [0.9, 3.1, 1.4],
             vertical_alignment="center",
         )
         with col_thumb:
@@ -539,37 +538,70 @@ def _render_queue_item_card(video: VideoQueueItem, position: int) -> bool:
 
         with col_info:
             if position == 1:
+                st.markdown('<span class="ytbot-next-badge">#1 - next</span>', unsafe_allow_html=True)
+            else:
                 st.markdown(
-                    '<span class="ytbot-next-badge">🔥 #1 — Als Nächstes dran</span>',
+                    f'<span class="ytbot-pos-badge">#{position}</span>',
                     unsafe_allow_html=True,
                 )
-            else:
-                st.caption(f"**#{position}** in der Warteschlange")
 
             is_short = is_video_short(video)
-            format_label = "📱 YouTube Short (auto)" if is_short else "🖥️ Standard-Video"
+            format_label = "📱 Short" if is_short else "🖥️ Video"
+            loc_part = f" • 📍 {video.location_name}" if video.location_name else ""
+            recorded_text = format_recorded_at(
+                video.recorded_at,
+                tz_name=settings.schedule_timezone,
+            )
             st.markdown(f"**{video.filename}**")
             st.caption(
-                f"{format_label} • 📅 Aufnahme: **{format_recorded_at(video.recorded_at)}** • "
+                f"{format_label} • 📅 {recorded_text} • "
                 f"{format_resolution(video.width, video.height)} • "
                 f"{format_duration(video.duration_seconds)} • {format_bytes(video.size_bytes)}"
+                f"{loc_part}"
             )
-            st.caption("🤖 Titel, Beschreibung & Hashtags werden beim Upload automatisch per KI erstellt.")
+            if settings.auto_upload_enabled:
+                upload_str = format_datetime_display(
+                    scheduled_dt,
+                    tz_name=settings.schedule_timezone,
+                )
+                st.markdown(f"⏰ Upload: **{upload_str}**")
+            else:
+                st.caption("⏸️ Auto-Upload pausiert")
 
         with col_actions:
             drive_url = sanitize_display_url(
                 video.drive_web_url or DRIVE_WEB_URL_TEMPLATE.format(file_id=video.drive_file_id)
             )
-            st.link_button("▶️ Video öffnen", drive_url, width="stretch")
-            skip_clicked = st.button(
-                "⏭️ Überspringen",
-                key=f"q_skip_{video.id}",
+            st.link_button("▶️ Öffnen", drive_url, width="stretch")
+            b_up, b_dn, b_del = st.columns(3)
+            if b_up.button(
+                "⬆️",
+                key=f"q_up_{video.id}",
+                disabled=position == 1,
+                help="Nach oben",
                 width="stretch",
-            )
-    return skip_clicked
+            ):
+                action = "up"
+            if b_dn.button(
+                "⬇️",
+                key=f"q_dn_{video.id}",
+                disabled=position == total_count,
+                help="Nach unten",
+                width="stretch",
+            ):
+                action = "down"
+            if b_del.button(
+                "🗑️",
+                key=f"q_del_{video.id}",
+                help="Löschen",
+                width="stretch",
+            ):
+                action = "delete"
+    return action
 
 
 def _render_queue_list_card(
+    settings: AppSettings,
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
 ) -> None:
@@ -577,23 +609,42 @@ def _render_queue_list_card(
         limit=200,
         account_id=current_account.account_id,
     )
-    st.subheader(f"📋 Warteschlange ({len(queued)}) — ältestes Video zuerst")
+    st.subheader(f"📋 Warteschlange ({len(queued)})")
+
+    queue_status = st.container()
 
     if not queued:
-        st.info(
-            f"Keine Videos in der Warteschlange von **{_account_label(current_account)}**. "
-            "Oben Videos aus Google Fotos oder vom Rechner hinzufügen."
-        )
+        st.info("Keine Videos in der Warteschlange.")
     else:
-        skip_target: VideoQueueItem | None = None
-        for idx, video in enumerate(queued, start=1):
-            if _render_queue_item_card(video, idx):
-                skip_target = video
+        scheduled_datetimes = compute_scheduled_upload_datetimes(settings, len(queued))
+        pending_action: tuple[str, VideoQueueItem] | None = None
+        total = len(queued)
+        for idx, (video, sched_dt) in enumerate(zip(queued, scheduled_datetimes, strict=True), start=1):
+            action = _render_queue_item_card(video, idx, total, sched_dt, settings)
+            if action is not None:
+                pending_action = (action, video)
 
-        if skip_target is not None:
-            repository.update_video_status(skip_target.id, VideoQueueStatus.SKIPPED)
-            _set_flash("info", f"'{skip_target.filename}' wurde übersprungen.")
-            st.rerun()
+        if pending_action is not None:
+            action_name, target_video = pending_action
+            if action_name in {"up", "down"}:
+                repository.move_queued_video(
+                    target_video.id,
+                    action_name,
+                    account_id=current_account.account_id,
+                )
+                st.rerun()
+            elif action_name == "delete":
+                with queue_status, st.spinner(f"Lösche '{target_video.filename}'..."):
+                    deleted = UploadPipelineService(
+                        settings,
+                        repository,
+                        account_id=current_account.account_id,
+                    ).delete_queued_video(target_video.id)
+                if deleted:
+                    _set_flash("info", f"'{target_video.filename}' gelöscht.")
+                    st.rerun()
+                else:
+                    queue_status.error("Video konnte nicht gelöscht werden.")
 
     skipped = repository.list_videos(
         status=VideoQueueStatus.SKIPPED,
@@ -611,24 +662,40 @@ def _render_queue_list_card(
 
     with st.expander(f"Übersprungene & fehlgeschlagene Videos ({len(inactive)})"):
         requeue_target: VideoQueueItem | None = None
+        delete_inactive_target: VideoQueueItem | None = None
         for item in inactive:
-            c1, c2 = st.columns([3.5, 1.3], vertical_alignment="center")
+            c1, c2, c3 = st.columns([3.0, 1.3, 0.7], vertical_alignment="center")
             hint = f" — `{item.error_message}`" if item.error_message else ""
+            rec_str = format_recorded_at(item.recorded_at, tz_name=settings.schedule_timezone)
             c1.markdown(
-                f"{format_status_badge(item.status)} • **{item.filename}** "
-                f"(Aufnahme: {format_recorded_at(item.recorded_at)}){hint}"
+                f"{format_status_badge(item.status)} • **{item.filename}** ({rec_str}){hint}"
             )
-            if c2.button("🔁 Wieder in Queue", key=f"q_req_{item.id}", width="stretch"):
+            if c2.button("🔁 Requeue", key=f"q_req_{item.id}", width="stretch"):
                 requeue_target = item
+            if c3.button("🗑️", key=f"q_idel_{item.id}", help="Löschen", width="stretch"):
+                delete_inactive_target = item
 
+        inactive_status = st.container()
         if requeue_target is not None:
             repository.update_video_status(
                 requeue_target.id,
                 VideoQueueStatus.QUEUED,
                 error_message=None,
             )
-            _set_flash("success", f"'{requeue_target.filename}' wurde wieder in die Queue aufgenommen.")
+            _set_flash("success", f"'{requeue_target.filename}' wieder in Queue.")
             st.rerun()
+        elif delete_inactive_target is not None:
+            with inactive_status, st.spinner(f"Lösche '{delete_inactive_target.filename}'..."):
+                deleted = UploadPipelineService(
+                    settings,
+                    repository,
+                    account_id=current_account.account_id,
+                ).delete_queued_video(delete_inactive_target.id)
+            if deleted:
+                _set_flash("info", f"'{delete_inactive_target.filename}' gelöscht.")
+                st.rerun()
+            else:
+                inactive_status.error("Video konnte nicht gelöscht werden.")
 
 
 def render_queue_view(
@@ -640,4 +707,4 @@ def render_queue_view(
     _render_flash_banner()
     _render_add_videos_card(settings, repository, current_account, accounts)
     _render_controls_card(settings, repository, current_account)
-    _render_queue_list_card(repository, current_account)
+    _render_queue_list_card(settings, repository, current_account)

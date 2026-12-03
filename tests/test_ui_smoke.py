@@ -27,7 +27,14 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert formatters.format_bytes(1536) == "1.5 KB"
     assert formatters.format_duration(65.0) == "1:05"
     assert formatters.format_resolution(1080, 1920) == "1080×1920"
-    assert formatters.format_recorded_at("2026-07-15T14:35:00Z") == "15.07.2026 14:35"
+    assert (
+        formatters.format_recorded_at("2026-07-15T14:35:00Z", tz_name="UTC")
+        == "15.07.2026 - 14:35"
+    )
+    assert (
+        formatters.format_datetime_display("2026-07-15T14:35:00Z", tz_name="Europe/Berlin")
+        == "15.07.2026 - 16:35"
+    )
     assert formatters.format_recorded_at(None) == "unbekannt"
     assert formatters.decode_thumbnail_bytes(None) is None
     assert "Hochgeladen" in formatters.format_status_badge(VideoQueueStatus.UPLOADED)
@@ -218,15 +225,18 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.run(timeout=15)
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
+    assert any("#1 - next" in md.value for md in app.markdown)
 
     app.query_params["view"] = "history"
     app.run(timeout=15)
     assert not app.exception
     assert any("Hochgeladene Videos" in s.value for s in app.subheader)
+    assert any("01.08.2026 - 12:00" in md.value for md in app.markdown)
 
     app.query_params["view"] = "settings"
     app.run(timeout=15)
     assert not app.exception
     assert any("Google-Konten" in s.value for s in app.subheader)
-    assert any("Test-E-Mail an ui1@example.com senden" in b.label for b in app.button)
+    assert any("Test-E-Mail" in b.label for b in app.button)
+    assert any(sb.label == "Upload-Uhrzeit" for sb in app.selectbox)
     ui_app._get_shared_repository.clear()

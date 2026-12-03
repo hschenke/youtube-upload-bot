@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+import pytest
 from src.domain.enums import SelectionOrder, VideoOrientation, VideoQueueStatus
-from src.domain.models import UploadProfile, VideoQueueItem
+from src.domain.models import MediaProbeResult, UploadProfile, VideoQueueItem
 from src.media.filter_engine import evaluate_video_for_profile, select_candidates
-from src.media.probe import parse_ffprobe_payload
+from src.media.probe import (
+    parse_ffprobe_payload,
+    parse_iso6709_location,
+    resolve_probe_location_name,
+    reverse_geocode_location,
+)
 
 
 def test_parse_ffprobe_payload_handles_side_data_rotation() -> None:
@@ -107,3 +115,64 @@ def test_filter_engine_orientation_duration_dates_and_sorting() -> None:
 
     selected = select_candidates([good_newer, landscape, too_long, excluded_draft, good_older], profile)
     assert [v.id for v in selected] == ["v1", "v2"]
+
+
+def test_parse_iso6709_location_and_ffprobe_gps_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert parse_iso6709_location("+52.5200+013.4050/") == (52.52, 13.405)
+    assert parse_iso6709_location("-33.8688+151.2093+19.000/") == (-33.8688, 151.2093)
+    assert parse_iso6709_location("+95.0000+010.0000/") is None
+    assert parse_iso6709_location("not-coords") is None
+
+    payload = {
+        "streams": [
+            {
+                "codec_type": "video",
+                "codec_name": "hevc",
+                "width": 1080,
+                "height": 1920,
+                "duration": "12.0",
+            }
+        ],
+        "format": {
+            "duration": "12.0",
+            "tags": {
+                "creation_time": "2026-08-10T14:20:00Z",
+                "com.apple.quicktime.location.ISO6709": "+47.3769+008.5417+408.000/",
+            },
+        },
+    }
+    res = parse_ffprobe_payload(payload)
+    assert res.location_lat == 47.3769
+    assert res.location_lon == 8.5417
+    assert res.location_name is None
+
+    monkeypatch.setattr(
+        "src.media.probe.requests.get",
+        lambda *args, **kwargs: SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "address": {
+                    "city": "Zurich",
+                    "state": "Zurich",
+                    "country": "Switzerland",
+                }
+            },
+        ),
+    )
+    assert resolve_probe_location_name(res) == "Zurich, Switzerland"
+
+    # Bei Netzwerkfehler liefert Reverse Geocoding sauber None (keine Exception)
+    def _boom(*args: object, **kwargs: object) -> object:
+        import requests
+
+        raise requests.Timeout("timed out")
+
+    monkeypatch.setattr("src.media.probe.requests.get", _boom)
+    assert reverse_geocode_location(47.3769, 8.5417) is None
+
+    named = MediaProbeResult(
+        1080, 1920, 1080, 1920, 0, 10.0, location_name="Sylt, Germany"
+    )
+    assert resolve_probe_location_name(named) == "Sylt, Germany"

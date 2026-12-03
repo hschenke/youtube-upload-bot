@@ -5,7 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from src.config.settings import AppSettings
-from src.worker.schedule import is_daily_upload_due, normalize_daily_time
+from src.worker.schedule import (
+    compute_scheduled_upload_datetimes,
+    is_daily_upload_due,
+    normalize_daily_time,
+    normalize_full_hour_time,
+)
 
 
 def test_normalize_daily_time() -> None:
@@ -13,6 +18,8 @@ def test_normalize_daily_time() -> None:
     assert normalize_daily_time("18:30") == "18:30"
     assert normalize_daily_time("25:99") == "18:00"
     assert normalize_daily_time("ungültig") == "18:00"
+    assert normalize_full_hour_time("15:45") == "15:00"
+    assert normalize_full_hour_time("9:10") == "09:00"
 
 
 def test_is_daily_upload_due_respects_time_timezone_and_last_date() -> None:
@@ -91,3 +98,38 @@ def test_is_daily_upload_due_does_not_block_uploads_after_empty_notice() -> None
         has_queued_videos=True,
     )
     assert due_with_video is True
+
+
+def test_compute_scheduled_upload_datetimes() -> None:
+    pending_today = AppSettings(
+        auto_upload_enabled=True,
+        daily_upload_time="15:00",
+        schedule_timezone="Europe/Berlin",
+        last_auto_upload_date="",
+    )
+    times = compute_scheduled_upload_datetimes(
+        pending_today,
+        3,
+        now_utc=datetime(2026, 12, 3, 10, 0, tzinfo=UTC),
+    )
+    assert [dt.strftime("%d.%m.%Y - %H:%M") for dt in times] == [
+        "03.12.2026 - 15:00",
+        "04.12.2026 - 15:00",
+        "05.12.2026 - 15:00",
+    ]
+
+    done_today = AppSettings(
+        auto_upload_enabled=True,
+        daily_upload_time="15:00",
+        schedule_timezone="Europe/Berlin",
+        last_auto_upload_date="2026-12-03",
+    )
+    next_times = compute_scheduled_upload_datetimes(
+        done_today,
+        2,
+        now_utc=datetime(2026, 12, 3, 15, 0, tzinfo=UTC),
+    )
+    assert [dt.strftime("%d.%m.%Y - %H:%M") for dt in next_times] == [
+        "04.12.2026 - 15:00",
+        "05.12.2026 - 15:00",
+    ]

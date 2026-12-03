@@ -60,6 +60,9 @@ class MediaProbeResult:
     has_audio: bool = True
     creation_time: str | None = None
     file_size_bytes: int = 0
+    location_lat: float | None = None
+    location_lon: float | None = None
+    location_name: str | None = None
 
     @property
     def aspect_ratio(self) -> float:
@@ -166,6 +169,8 @@ class VideoQueueItem:
     uploaded_at: str | None = None
     updated_at: str = ""
     account_id: str = ""
+    queue_order: int | None = None
+    location_name: str | None = None
 
 
 @dataclass(frozen=True)

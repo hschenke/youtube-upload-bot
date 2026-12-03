@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.config.constants import DEFAULT_DAILY_UPLOAD_TIME, DEFAULT_SCHEDULE_TIMEZONE
@@ -23,6 +23,13 @@ def normalize_daily_time(raw: str, default: str = DEFAULT_DAILY_UPLOAD_TIME) -> 
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return default
     return f"{hour:02d}:{minute:02d}"
+
+
+def normalize_full_hour_time(raw: str, default: str = DEFAULT_DAILY_UPLOAD_TIME) -> str:
+    """Normalisiert eine Uhrzeit auf die volle Stunde (`HH:00`)."""
+    normalized = normalize_daily_time(raw, default=default)
+    hour = int(normalized.split(":", 1)[0])
+    return f"{hour:02d}:00"
 
 
 def resolve_schedule_timezone(tz_name: str) -> tuple[ZoneInfo, str]:
@@ -90,3 +97,38 @@ def is_daily_upload_due(
         )
 
     return True, today_local, f"Fällig ({now_local:%H:%M} >= {target_str} {tz_label})."
+
+
+def compute_scheduled_upload_datetimes(
+    settings: AppSettings,
+    count: int,
+    now_utc: datetime | None = None,
+) -> list[datetime]:
+    """Berechnet die geplanten lokalen Upload-Zeitpunkte für #1..#count in der Queue."""
+    if count <= 0:
+        return []
+    current = now_utc or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+
+    tz_obj, _ = resolve_schedule_timezone(settings.schedule_timezone)
+    now_local = current.astimezone(tz_obj)
+    today_local = now_local.date()
+
+    target_str = normalize_daily_time(settings.daily_upload_time)
+    hour, minute = (int(part) for part in target_str.split(":"))
+
+    already_uploaded_today = settings.last_auto_upload_date.strip() == today_local.isoformat()
+    first_date = today_local + timedelta(days=1) if already_uploaded_today else today_local
+
+    return [
+        datetime(
+            day.year,
+            day.month,
+            day.day,
+            hour,
+            minute,
+            tzinfo=tz_obj,
+        )
+        for day in (first_date + timedelta(days=offset) for offset in range(count))
+    ]

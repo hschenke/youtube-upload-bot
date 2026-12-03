@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import streamlit as st
 
+from src.config.constants import DEFAULT_SCHEDULE_TIMEZONE
 from src.domain.enums import VideoQueueStatus
 from src.domain.models import GoogleAccountRecord
 from src.security.sanitization import sanitize_display_url
 from src.storage.repository import SqlBotRepository
 from src.ui.formatters import (
     decode_thumbnail_bytes,
+    format_datetime_display,
     format_duration,
     format_recorded_at,
     format_run_status_badge,
@@ -19,10 +21,9 @@ from src.ui.formatters import (
 def render_history_view(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
+    *,
+    tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
 ) -> None:
-    channel_title = current_account.youtube_channel_title or current_account.email
-    st.caption(f"📺 Konto: **{channel_title}** ({current_account.email})")
-
     with st.container(border=True):
         uploaded = repository.list_videos(
             status=VideoQueueStatus.UPLOADED,
@@ -49,7 +50,7 @@ def render_history_view(
                 kind_badge = "📱 Short" if item.matched_profile == "shorts" else "🖥️ Video"
                 col_info.markdown(
                     f"**{title}**  \n`{item.filename}` • {kind_badge} • "
-                    f"Aufnahme: {format_recorded_at(item.recorded_at)}"
+                    f"Aufnahme: {format_recorded_at(item.recorded_at, tz_name=tz_name)}"
                 )
                 trash_label = "🗑️ Drive bereinigt" if item.drive_trashed else "📁 Noch in Drive"
                 col_meta.caption(f"Länge: {format_duration(item.duration_seconds)}  \n{trash_label}")
@@ -72,7 +73,7 @@ def render_history_view(
 
         rows = [
             {
-                "Zeitpunkt": r.started_at,
+                "Zeitpunkt": format_datetime_display(r.started_at, tz_name=tz_name),
                 "Status": format_run_status_badge(r.status),
                 "Quelle": r.trigger_source.value,
                 "Modus": r.profile_name,

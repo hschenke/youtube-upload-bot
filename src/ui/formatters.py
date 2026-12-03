@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 from datetime import datetime
 
+from src.config.constants import DEFAULT_SCHEDULE_TIMEZONE, DISPLAY_DATETIME_FORMAT
 from src.domain.enums import RunStatus, VideoQueueStatus
+from src.worker.schedule import resolve_schedule_timezone
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -37,17 +39,39 @@ def format_resolution(width: int | None, height: int | None) -> str:
     return f"{width}×{height}"
 
 
-def format_recorded_at(iso_timestamp: str | None) -> str:
-    """Formatiert einen ISO-8601-Zeitstempel lesbar (`DD.MM.YYYY HH:MM`)."""
-    raw = (iso_timestamp or "").strip()
+def format_datetime_display(
+    value: datetime | str | None,
+    *,
+    tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
+) -> str:
+    """Formatiert ein Datum/Zeitpunkt einheitlich als `DD.MM.YYYY - HH:MM`."""
+    if value is None:
+        return "unbekannt"
+    tz_obj, _ = resolve_schedule_timezone(tz_name)
+    if isinstance(value, datetime):
+        dt = value.astimezone(tz_obj) if value.tzinfo is not None else value
+        return dt.strftime(DISPLAY_DATETIME_FORMAT)
+
+    raw = str(value).strip()
     if not raw:
         return "unbekannt"
     normalized = raw.replace("Z", "+00:00")
     try:
         parsed = datetime.fromisoformat(normalized)
-        return parsed.strftime("%d.%m.%Y %H:%M")
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone(tz_obj)
+        return parsed.strftime(DISPLAY_DATETIME_FORMAT)
     except ValueError:
-        return raw[:16].replace("T", " ")
+        return raw[:16].replace("T", " - ")
+
+
+def format_recorded_at(
+    iso_timestamp: str | None,
+    *,
+    tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
+) -> str:
+    """Formatiert einen ISO-8601-Aufnahmezeitpunkt lesbar (`DD.MM.YYYY - HH:MM`)."""
+    return format_datetime_display(iso_timestamp, tz_name=tz_name)
 
 
 def decode_thumbnail_bytes(thumbnail_b64: str | None) -> bytes | None:

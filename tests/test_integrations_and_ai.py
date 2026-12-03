@@ -215,12 +215,17 @@ def test_gemini_generator_uploads_calls_interactions_and_deletes_in_finally(tmp_
         def delete(self, name: str) -> None:
             deleted_names.append(name)
 
+    captured_prompts: list[str] = []
+
     class FakeInteractions:
         def create(self, **kwargs: object) -> object:
             used_models.append(str(kwargs["model"]))
+            for part in kwargs.get("input") or []:  # type: ignore[attr-defined]
+                if isinstance(part, dict) and part.get("type") == "text":
+                    captured_prompts.append(str(part.get("text") or ""))
             payload = {
                 "title": "Sunset Walk in Berlin",
-                "description": "Evening light over the river.",
+                "description": "Evening light over the river in Berlin.",
                 "hashtags": ["#Berlin", "#Sunset"],
                 "tags": ["berlin", "sunset"],
             }
@@ -237,15 +242,23 @@ def test_gemini_generator_uploads_calls_interactions_and_deletes_in_finally(tmp_
         required_hashtags=("#Shorts",),
         description_footer="Follow for daily clips!",
     )
-    video = VideoQueueItem(id="v1", drive_file_id="d1", filename="IMG_1234.MP4")
+    video = VideoQueueItem(
+        id="v1",
+        drive_file_id="d1",
+        filename="IMG_1234.MP4",
+        location_name="Berlin, Germany",
+    )
 
     meta = gen.generate(video_file, video, profile)
     assert used_models == ["gemini-3.8-flash"]
     assert deleted_names == ["files/temp123"]
+    assert "Filming location: Berlin, Germany" in captured_prompts[0]
     assert "#Shorts" in meta.hashtags
     assert "Follow for daily clips!" in meta.description
 
     fallback = TemplateVideoMetadataGenerator().generate(video_file, video, profile)
+    assert "Berlin, Germany" in fallback.title
+    assert "Filmed in Berlin, Germany." in fallback.description
     assert "#Shorts" in fallback.hashtags
 
     overridden = compose_final_metadata(
