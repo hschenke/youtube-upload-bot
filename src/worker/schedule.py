@@ -3,13 +3,40 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.config.constants import DEFAULT_DAILY_UPLOAD_TIME, DEFAULT_SCHEDULE_TIMEZONE
 from src.config.settings import AppSettings
 
 _DAILY_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def parse_skipped_upload_dates(
+    raw: str | Sequence[str] | None,
+    *,
+    min_date_iso: str = "",
+) -> tuple[str, ...]:
+    """Parst, validiert und dedupliziert übersprungene Upload-Tage (`YYYY-MM-DD`)."""
+    if raw is None:
+        return ()
+    tokens: Sequence[str] = raw.split(",") if isinstance(raw, str) else raw
+    clean_min = (min_date_iso or "").strip()
+    valid_dates: set[str] = set()
+    for token in tokens:
+        cleaned = str(token or "").strip()
+        if not cleaned:
+            continue
+        try:
+            parsed = date.fromisoformat(cleaned)
+        except ValueError:
+            continue
+        iso = parsed.isoformat()
+        if clean_min and iso < clean_min:
+            continue
+        valid_dates.add(iso)
+    return tuple(sorted(valid_dates))
 
 
 def normalize_daily_time(raw: str, default: str = DEFAULT_DAILY_UPLOAD_TIME) -> str:
@@ -79,6 +106,9 @@ def is_daily_upload_due(
     if settings.last_auto_upload_date.strip() == today_local:
         return False, today_local, f"Heute ({today_local}) bereits ein Video hochgeladen."
 
+    if today_local in set(settings.skipped_upload_dates):
+        return False, today_local, f"Heute ({today_local}) ist als übersprungener Tag markiert."
+
     target_str = normalize_daily_time(settings.daily_upload_time)
     target_hour, target_minute = (int(part) for part in target_str.split(":"))
 
@@ -104,7 +134,7 @@ def compute_scheduled_upload_datetimes(
     count: int,
     now_utc: datetime | None = None,
 ) -> list[datetime]:
-    """Berechnet die geplanten lokalen Upload-Zeitpunkte für #1..#count in der Queue."""
+    """Berechnet die geplanten lokalen Upload-Zeitpunkte unter Berücksichtigung übersprungener Tage."""
     if count <= 0:
         return []
     current = now_utc or datetime.now(UTC)
@@ -119,16 +149,21 @@ def compute_scheduled_upload_datetimes(
     hour, minute = (int(part) for part in target_str.split(":"))
 
     already_uploaded_today = settings.last_auto_upload_date.strip() == today_local.isoformat()
-    first_date = today_local + timedelta(days=1) if already_uploaded_today else today_local
+    candidate_day = today_local + timedelta(days=1) if already_uploaded_today else today_local
+    skipped = set(settings.skipped_upload_dates)
 
-    return [
-        datetime(
-            day.year,
-            day.month,
-            day.day,
-            hour,
-            minute,
-            tzinfo=tz_obj,
-        )
-        for day in (first_date + timedelta(days=offset) for offset in range(count))
-    ]
+    scheduled: list[datetime] = []
+    while len(scheduled) < count:
+        if candidate_day.isoformat() not in skipped:
+            scheduled.append(
+                datetime(
+                    candidate_day.year,
+                    candidate_day.month,
+                    candidate_day.day,
+                    hour,
+                    minute,
+                    tzinfo=tz_obj,
+                )
+            )
+        candidate_day += timedelta(days=1)
+    return scheduled

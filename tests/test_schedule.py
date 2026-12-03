@@ -10,6 +10,7 @@ from src.worker.schedule import (
     is_daily_upload_due,
     normalize_daily_time,
     normalize_full_hour_time,
+    parse_skipped_upload_dates,
 )
 
 
@@ -132,4 +133,45 @@ def test_compute_scheduled_upload_datetimes() -> None:
     assert [dt.strftime("%d.%m.%Y - %H:%M") for dt in next_times] == [
         "04.12.2026 - 15:00",
         "05.12.2026 - 15:00",
+    ]
+
+
+def test_skipped_upload_dates_parsing_due_check_and_shift() -> None:
+    parsed = parse_skipped_upload_dates(
+        "2026-12-06, invalid, 2026-12-04, 2026-12-02, 2026-12-04",
+        min_date_iso="2026-12-03",
+    )
+    assert parsed == ("2026-12-04", "2026-12-06")
+
+    settings = AppSettings(
+        auto_upload_enabled=True,
+        daily_upload_time="15:00",
+        schedule_timezone="Europe/Berlin",
+        skipped_upload_dates=("2026-12-03", "2026-12-05"),
+    )
+
+    due_skipped, _, _ = is_daily_upload_due(
+        settings,
+        now_utc=datetime(2026, 12, 3, 15, 0, tzinfo=UTC),
+        has_queued_videos=True,
+    )
+    assert due_skipped is False
+
+    due_skipped_empty, _, _ = is_daily_upload_due(
+        settings,
+        now_utc=datetime(2026, 12, 3, 15, 0, tzinfo=UTC),
+        has_queued_videos=False,
+    )
+    assert due_skipped_empty is False
+
+    # 03.12 und 05.12 sind übersprungen -> Queue rückt geschlossen weiter auf 04.12, 06.12, 07.12
+    shifted = compute_scheduled_upload_datetimes(
+        settings,
+        3,
+        now_utc=datetime(2026, 12, 3, 10, 0, tzinfo=UTC),
+    )
+    assert [dt.strftime("%d.%m.%Y - %H:%M") for dt in shifted] == [
+        "04.12.2026 - 15:00",
+        "06.12.2026 - 15:00",
+        "07.12.2026 - 15:00",
     ]

@@ -40,12 +40,18 @@ from src.ui.formatters import (
     format_bytes,
     format_datetime_display,
     format_duration,
+    format_iso_date_with_weekday,
     format_recorded_at,
     format_resolution,
     format_status_badge,
 )
+from src.ui.state import invalidate_app_cache
 from src.worker.pipeline import ImportSummary, UploadPipelineService, is_video_short
-from src.worker.schedule import compute_scheduled_upload_datetimes, get_local_today_str
+from src.worker.schedule import (
+    compute_scheduled_upload_datetimes,
+    get_local_today_str,
+    parse_skipped_upload_dates,
+)
 
 _PICKER_SESSION_KEY = "ytbot_queue_picker_session"
 _QUEUE_SOURCE_KEY = "ytbot_queue_import_source"
@@ -522,11 +528,11 @@ def _render_queue_item_card(
     scheduled_dt: datetime,
     settings: AppSettings,
 ) -> str | None:
-    """Rendert ein Queue-Video mit Thumbnail, Upload-Zeitpunkt, Verschieben & Löschen."""
+    """Rendert ein Queue-Video mit Thumbnail, Upload-Zeitpunkt, Tag-Skip, Verschieben & Löschen."""
     action: str | None = None
     with st.container(border=True):
         col_thumb, col_info, col_actions = st.columns(
-            [0.9, 3.1, 1.4],
+            [0.9, 3.3, 1.3],
             vertical_alignment="center",
         )
         with col_thumb:
@@ -563,8 +569,16 @@ def _render_queue_item_card(
                 upload_str = format_datetime_display(
                     scheduled_dt,
                     tz_name=settings.schedule_timezone,
+                    include_weekday=True,
                 )
-                st.markdown(f"⏰ Upload: **{upload_str}**")
+                u_txt, u_btn = st.columns([2.0, 1.3], vertical_alignment="center")
+                u_txt.markdown(f"⏰ Upload: **{upload_str}**")
+                if u_btn.button(
+                    "⏭️ Tag überspringen",
+                    key=f"q_skipday_{video.id}",
+                    width="stretch",
+                ):
+                    action = "skip_day"
             else:
                 st.caption("⏸️ Auto-Upload pausiert")
 
@@ -600,6 +614,37 @@ def _render_queue_item_card(
     return action
 
 
+def _render_skipped_days_strip(
+    repository: SqlBotRepository,
+    account_id: str,
+    active_skipped: tuple[str, ...],
+    *,
+    today_local: str,
+) -> None:
+    if not active_skipped:
+        return
+    st.caption("⏭️ Übersprungene Tage (Klick zum Aufheben):")
+    unskip_target: str | None = None
+    for row_start in range(0, len(active_skipped), 4):
+        chunk = active_skipped[row_start : row_start + 4]
+        cols = st.columns(len(chunk))
+        for col, iso_day in zip(cols, chunk, strict=True):
+            if col.button(
+                f"✖️ {format_iso_date_with_weekday(iso_day)}",
+                key=f"q_unskip_{iso_day}",
+                width="stretch",
+            ):
+                unskip_target = iso_day
+    if unskip_target is not None:
+        repository.remove_skipped_upload_date(
+            account_id,
+            unskip_target,
+            min_keep_date=today_local,
+        )
+        invalidate_app_cache()
+        st.rerun()
+
+
 def _render_queue_list_card(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -611,27 +656,48 @@ def _render_queue_list_card(
     )
     st.subheader(f"📋 Warteschlange ({len(queued)})")
 
+    today_local = get_local_today_str(settings)
+    active_skipped = parse_skipped_upload_dates(
+        settings.skipped_upload_dates,
+        min_date_iso=today_local,
+    )
+    _render_skipped_days_strip(
+        repository,
+        current_account.account_id,
+        active_skipped,
+        today_local=today_local,
+    )
+
     queue_status = st.container()
 
     if not queued:
         st.info("Keine Videos in der Warteschlange.")
     else:
         scheduled_datetimes = compute_scheduled_upload_datetimes(settings, len(queued))
-        pending_action: tuple[str, VideoQueueItem] | None = None
+        pending_action: tuple[str, VideoQueueItem, datetime] | None = None
         total = len(queued)
         for idx, (video, sched_dt) in enumerate(zip(queued, scheduled_datetimes, strict=True), start=1):
             action = _render_queue_item_card(video, idx, total, sched_dt, settings)
             if action is not None:
-                pending_action = (action, video)
+                pending_action = (action, video, sched_dt)
 
         if pending_action is not None:
-            action_name, target_video = pending_action
+            action_name, target_video, target_sched_dt = pending_action
             if action_name in {"up", "down"}:
                 repository.move_queued_video(
                     target_video.id,
                     action_name,
                     account_id=current_account.account_id,
                 )
+                st.rerun()
+            elif action_name == "skip_day":
+                target_iso = target_sched_dt.date().isoformat()
+                repository.add_skipped_upload_date(
+                    current_account.account_id,
+                    target_iso,
+                    min_keep_date=today_local,
+                )
+                invalidate_app_cache()
                 st.rerun()
             elif action_name == "delete":
                 with queue_status, st.spinner(f"Lösche '{target_video.filename}'..."):

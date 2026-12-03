@@ -263,3 +263,31 @@ def test_uploaded_history_sorted_by_upload_date_newest_first_and_total_count(
         assert [v.filename for v in top_10] == [f"hist_{i:02d}.mp4" for i in range(1, 11)]
     finally:
         repo.close()
+
+
+def test_per_account_skipped_upload_dates_persistence_and_pruning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "skipped_days.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        repo.add_skipped_upload_date("acct_a", "2026-12-01")
+        updated = repo.add_skipped_upload_date("acct_a", "2026-12-05", min_keep_date="2026-12-03")
+        assert updated == ("2026-12-05",)
+
+        # Isoliert je Konto: acct_b bleibt leer
+        loaded_a = repo.load_runtime_settings(base, account_id="acct_a")
+        loaded_b = repo.load_runtime_settings(base, account_id="acct_b")
+        assert loaded_a.skipped_upload_dates == ("2026-12-05",)
+        assert loaded_b.skipped_upload_dates == ()
+
+        removed = repo.remove_skipped_upload_date("acct_a", "2026-12-05")
+        assert removed == ()
+        assert repo.load_runtime_settings(base, account_id="acct_a").skipped_upload_dates == ()
+    finally:
+        repo.close()

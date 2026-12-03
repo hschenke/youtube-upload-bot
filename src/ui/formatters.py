@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import base64
-from datetime import datetime
+from datetime import date, datetime
 
-from src.config.constants import DEFAULT_SCHEDULE_TIMEZONE, DISPLAY_DATETIME_FORMAT
+from src.config.constants import (
+    DEFAULT_SCHEDULE_TIMEZONE,
+    DISPLAY_DATETIME_FORMAT,
+    GERMAN_WEEKDAYS_SHORT,
+)
 from src.domain.enums import RunStatus, VideoQueueStatus
 from src.worker.schedule import resolve_schedule_timezone
 
@@ -43,14 +47,16 @@ def format_datetime_display(
     value: datetime | str | None,
     *,
     tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
+    include_weekday: bool = False,
 ) -> str:
-    """Formatiert ein Datum/Zeitpunkt einheitlich als `DD.MM.YYYY - HH:MM`."""
+    """Formatiert ein Datum/Zeitpunkt als `DD.MM.YYYY - HH:MM` (optional mit Wochentag)."""
     if value is None:
         return "unbekannt"
     tz_obj, _ = resolve_schedule_timezone(tz_name)
     if isinstance(value, datetime):
         dt = value.astimezone(tz_obj) if value.tzinfo is not None else value
-        return dt.strftime(DISPLAY_DATETIME_FORMAT)
+        formatted = dt.strftime(DISPLAY_DATETIME_FORMAT)
+        return f"{GERMAN_WEEKDAYS_SHORT[dt.weekday()]}, {formatted}" if include_weekday else formatted
 
     raw = str(value).strip()
     if not raw:
@@ -60,9 +66,24 @@ def format_datetime_display(
         parsed = datetime.fromisoformat(normalized)
         if parsed.tzinfo is not None:
             parsed = parsed.astimezone(tz_obj)
-        return parsed.strftime(DISPLAY_DATETIME_FORMAT)
+        formatted = parsed.strftime(DISPLAY_DATETIME_FORMAT)
+        return (
+            f"{GERMAN_WEEKDAYS_SHORT[parsed.weekday()]}, {formatted}"
+            if include_weekday
+            else formatted
+        )
     except ValueError:
         return raw[:16].replace("T", " - ")
+
+
+def format_iso_date_with_weekday(iso_date: str) -> str:
+    """Formatiert `YYYY-MM-DD` kompakt als `Fr, 04.12.2026`."""
+    cleaned = (iso_date or "").strip()
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError:
+        return cleaned
+    return f"{GERMAN_WEEKDAYS_SHORT[parsed.weekday()]}, {parsed.strftime('%d.%m.%Y')}"
 
 
 def format_recorded_at(

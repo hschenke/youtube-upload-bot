@@ -7,7 +7,7 @@ import logging
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from src.config.constants import (
     DEFAULT_QUERY_LIMIT,
@@ -41,7 +41,7 @@ from src.storage.row_mappers import (
 from src.storage.schema import SCHEMA_STATEMENTS
 from src.storage.sqlite_executor import SqliteExecutor
 from src.storage.turso_executor import TursoExecutor
-from src.worker.schedule import normalize_daily_time
+from src.worker.schedule import normalize_daily_time, parse_skipped_upload_dates
 
 _ACCOUNT_SCOPED_SETTINGS = frozenset(
     {
@@ -50,6 +50,7 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
         "schedule_timezone",
         "last_auto_upload_date",
         "last_empty_notice_date",
+        "skipped_upload_dates",
         "drive_staging_folder_name",
         "drive_staging_folder_id",
         "gemini_model",
@@ -60,7 +61,12 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
     }
 )
 _STRICT_ACCOUNT_ONLY_SETTINGS = frozenset(
-    {"drive_staging_folder_id", "last_auto_upload_date", "last_empty_notice_date"}
+    {
+        "drive_staging_folder_id",
+        "last_auto_upload_date",
+        "last_empty_notice_date",
+        "skipped_upload_dates",
+    }
 )
 logger = logging.getLogger(__name__)
 
@@ -976,6 +982,53 @@ class SqlBotRepository:
             last_empty_notice_date=_pick_str(
                 "last_empty_notice_date", base.last_empty_notice_date
             ),
+            skipped_upload_dates=parse_skipped_upload_dates(
+                _pick_str("skipped_upload_dates", "")
+            ),
+        )
+
+    def _update_skipped_upload_dates(
+        self,
+        account_id: str,
+        iso_date: str,
+        *,
+        add: bool,
+        min_keep_date: str = "",
+    ) -> tuple[str, ...]:
+        clean_id = (account_id or "").strip()
+        clean_date = date.fromisoformat(iso_date.strip()).isoformat()
+        raw = self.get_setting(f"acct:{clean_id}:skipped_upload_dates" if clean_id else "skipped_upload_dates", "")
+        current = set(parse_skipped_upload_dates(raw, min_date_iso=min_keep_date))
+        if add:
+            current.add(clean_date)
+        else:
+            current.discard(clean_date)
+        updated = parse_skipped_upload_dates(sorted(current), min_date_iso=min_keep_date)
+        self.set_account_setting(clean_id, "skipped_upload_dates", ",".join(updated))
+        return updated
+
+    def add_skipped_upload_date(
+        self,
+        account_id: str,
+        iso_date: str,
+        *,
+        min_keep_date: str = "",
+    ) -> tuple[str, ...]:
+        """Markiert einen Upload-Tag (`YYYY-MM-DD`) pro Konto als übersprungen."""
+        return self._update_skipped_upload_dates(
+            account_id, iso_date, add=True, min_keep_date=min_keep_date
+        )
+
+    def remove_skipped_upload_date(
+        self,
+        account_id: str,
+        iso_date: str,
+        *,
+        min_keep_date: str = "",
+    ) -> tuple[str, ...]:
+        """Hebt einen zuvor übersprungenen Upload-Tag (`YYYY-MM-DD`) pro Konto wieder auf."""
+        return self._update_skipped_upload_dates(
+            account_id, iso_date, add=False, min_keep_date=min_keep_date
         )
 
     def save_runtime_settings(

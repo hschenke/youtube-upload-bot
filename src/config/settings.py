@@ -171,6 +171,7 @@ class AppSettings:
     schedule_timezone: str = DEFAULT_SCHEDULE_TIMEZONE
     last_auto_upload_date: str = ""
     last_empty_notice_date: str = ""
+    skipped_upload_dates: tuple[str, ...] = ()
     default_profiles: tuple[UploadProfile, ...] = field(default_factory=tuple)
 
     @property

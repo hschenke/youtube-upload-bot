@@ -35,6 +35,13 @@ def test_ui_modules_and_formatters_smoke() -> None:
         formatters.format_datetime_display("2026-07-15T14:35:00Z", tz_name="Europe/Berlin")
         == "15.07.2026 - 16:35"
     )
+    assert (
+        formatters.format_datetime_display(
+            "2026-07-15T14:35:00Z", tz_name="Europe/Berlin", include_weekday=True
+        )
+        == "Mi, 15.07.2026 - 16:35"
+    )
+    assert formatters.format_iso_date_with_weekday("2026-12-04") == "Fr, 04.12.2026"
     assert formatters.format_recorded_at(None) == "unbekannt"
     assert formatters.decode_thumbnail_bytes(None) is None
     assert "Hochgeladen" in formatters.format_status_badge(VideoQueueStatus.UPLOADED)
@@ -231,6 +238,12 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
     assert any("#1 - next" in md.value for md in app.markdown)
+    skip_buttons = [b for b in app.button if "Tag überspringen" in b.label]
+    assert len(skip_buttons) == 1
+    skip_buttons[0].click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any(b.label.startswith("✖️ ") for b in app.button)
 
     app.query_params["view"] = "history"
     app.run(timeout=15)
