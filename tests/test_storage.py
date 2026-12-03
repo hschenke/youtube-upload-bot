@@ -209,3 +209,57 @@ def test_chronological_queue_ordering_and_legacy_column_migration(
         assert [v.filename for v in repo.list_queued_chronological()] == ["older.mp4"]
     finally:
         repo.close()
+
+
+def test_uploaded_history_sorted_by_upload_date_newest_first_and_total_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "history_order.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(settings)
+    try:
+        # 12 Videos anlegen, Upload-Zeitstempel bewusst gegenläufig zum Import setzen
+        for i in range(1, 13):
+            item = repo.upsert_staged_video(
+                DriveVideoFile(
+                    drive_file_id=f"drv_h_{i}",
+                    filename=f"hist_{i:02d}.mp4",
+                    mime_type="video/mp4",
+                    size_bytes=1024,
+                ),
+                account_id="acc_hist",
+            )
+            repo.mark_video_uploaded(
+                item.id,
+                profile_name="shorts",
+                youtube_video_id=f"yt_{i}",
+                youtube_url=f"https://youtube.com/shorts/yt_{i}",
+                generated_title=f"Title {i}",
+                generated_description="Desc #Shorts",
+                generated_hashtags=["#Shorts"],
+                drive_trashed=True,
+            )
+            # Video 12 hat das früheste Upload-Datum, Video 1 das späteste Upload-Datum
+            upload_iso = f"2026-12-{13 - i:02d}T15:00:00+00:00"
+            repo._executor.execute(
+                "UPDATE video_queue SET imported_at = ?, uploaded_at = ? WHERE id = ?",
+                (f"2026-11-{i:02d}T10:00:00+00:00", upload_iso, item.id),
+            )
+
+        assert (
+            repo.count_videos(status=VideoQueueStatus.UPLOADED, account_id="acc_hist")
+            == 12
+        )
+        top_10 = repo.list_videos(
+            status=VideoQueueStatus.UPLOADED,
+            limit=10,
+            account_id="acc_hist",
+        )
+        assert len(top_10) == 10
+        assert [v.filename for v in top_10] == [f"hist_{i:02d}.mp4" for i in range(1, 11)]
+    finally:
+        repo.close()

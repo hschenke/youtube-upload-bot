@@ -162,29 +162,34 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
             ),
             account_id=acc_1.account_id,
         )
-        up_item = repo.upsert_staged_video(
-            DriveVideoFile(
-                drive_file_id="drv_up_1",
-                filename="done_clip.mp4",
-                mime_type="video/mp4",
-                size_bytes=4096,
-                width=1080,
-                height=1920,
-                duration_seconds=15.0,
-                original_created_at="2026-08-01T10:00:00Z",
-            ),
-            account_id=acc_1.account_id,
-        )
-        repo.mark_video_uploaded(
-            up_item.id,
-            profile_name="shorts",
-            youtube_video_id="yt_ui_1",
-            youtube_url="https://youtube.com/shorts/yt_ui_1",
-            generated_title="UI Clip Title",
-            generated_description="Desc #Shorts",
-            generated_hashtags=["#Shorts"],
-            drive_trashed=True,
-        )
+        for idx in range(1, 13):
+            up_item = repo.upsert_staged_video(
+                DriveVideoFile(
+                    drive_file_id=f"drv_up_{idx}",
+                    filename=f"done_clip_{idx:02d}.mp4",
+                    mime_type="video/mp4",
+                    size_bytes=4096,
+                    width=1080,
+                    height=1920,
+                    duration_seconds=15.0,
+                    original_created_at="2026-08-01T10:00:00Z",
+                ),
+                account_id=acc_1.account_id,
+            )
+            repo.mark_video_uploaded(
+                up_item.id,
+                profile_name="shorts",
+                youtube_video_id=f"yt_ui_{idx}",
+                youtube_url=f"https://youtube.com/shorts/yt_ui_{idx}",
+                generated_title=f"UI Clip Title {idx}",
+                generated_description="Desc #Shorts",
+                generated_hashtags=["#Shorts"],
+                drive_trashed=True,
+            )
+            repo._executor.execute(
+                "UPDATE video_queue SET uploaded_at = ? WHERE id = ?",
+                (f"2026-12-{idx:02d}T14:00:00+00:00", up_item.id),
+            )
         repo.record_upload_run(
             UploadRunRecord(
                 run_id="run_ui_1",
@@ -230,8 +235,10 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.query_params["view"] = "history"
     app.run(timeout=15)
     assert not app.exception
-    assert any("Hochgeladene Videos" in s.value for s in app.subheader)
-    assert any("01.08.2026 - 12:00" in md.value for md in app.markdown)
+    assert any("Hochgeladene Videos (10 / 12)" in s.value for s in app.subheader)
+    assert any("12.12.2026 - 15:00" in md.value and "01.08.2026 - 12:00" in md.value for md in app.markdown)
+    assert any("UI Clip Title 12" in md.value for md in app.markdown)
+    assert not any("UI Clip Title 1<" in md.value or ">UI Clip Title 2<" in md.value for md in app.markdown)
 
     app.query_params["view"] = "settings"
     app.run(timeout=15)

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import html
+
 import streamlit as st
 
-from src.config.constants import DEFAULT_SCHEDULE_TIMEZONE
+from src.config.constants import DEFAULT_SCHEDULE_TIMEZONE, HISTORY_UPLOADED_DISPLAY_LIMIT
 from src.domain.enums import VideoQueueStatus
 from src.domain.models import GoogleAccountRecord
 from src.security.sanitization import sanitize_display_url
@@ -25,35 +28,57 @@ def render_history_view(
     tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
 ) -> None:
     with st.container(border=True):
-        uploaded = repository.list_videos(
+        total_uploaded = repository.count_videos(
             status=VideoQueueStatus.UPLOADED,
-            limit=100,
             account_id=current_account.account_id,
         )
-        st.subheader(f"Hochgeladene Videos ({len(uploaded)})")
+        uploaded = repository.list_videos(
+            status=VideoQueueStatus.UPLOADED,
+            limit=HISTORY_UPLOADED_DISPLAY_LIMIT,
+            account_id=current_account.account_id,
+        )
+        count_label = (
+            f"{len(uploaded)} / {total_uploaded}"
+            if total_uploaded > len(uploaded)
+            else str(total_uploaded)
+        )
+        st.subheader(f"Hochgeladene Videos ({count_label})")
         if not uploaded:
             st.info("Noch keine Videos für dieses Konto hochgeladen.")
         else:
             for item in uploaded:
                 title = item.generated_title or item.title_override or item.filename
-                col_thumb, col_info, col_meta, col_link = st.columns(
-                    [0.7, 2.7, 1.3, 1.1],
+                col_thumb, col_info, col_link = st.columns(
+                    [0.45, 3.85, 0.85],
                     vertical_alignment="center",
                 )
                 with col_thumb:
                     thumb_bytes = decode_thumbnail_bytes(item.thumbnail_b64)
                     if thumb_bytes:
-                        st.image(thumb_bytes, width="stretch")
+                        clean_b64 = base64.b64encode(thumb_bytes).decode("ascii")
+                        st.markdown(
+                            f'<img class="ytbot-hist-thumb" src="data:image/jpeg;base64,{clean_b64}" alt="" />',
+                            unsafe_allow_html=True,
+                        )
                     else:
-                        st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
+                        st.markdown(
+                            '<div class="ytbot-hist-thumb-empty">🎬</div>',
+                            unsafe_allow_html=True,
+                        )
 
                 kind_badge = "📱 Short" if item.matched_profile == "shorts" else "🖥️ Video"
-                col_info.markdown(
-                    f"**{title}**  \n`{item.filename}` • {kind_badge} • "
-                    f"Aufnahme: {format_recorded_at(item.recorded_at, tz_name=tz_name)}"
+                upload_str = format_datetime_display(
+                    item.uploaded_at or item.updated_at,
+                    tz_name=tz_name,
                 )
-                trash_label = "🗑️ Drive bereinigt" if item.drive_trashed else "📁 Noch in Drive"
-                col_meta.caption(f"Länge: {format_duration(item.duration_seconds)}  \n{trash_label}")
+                rec_str = format_recorded_at(item.recorded_at, tz_name=tz_name)
+                dur_str = format_duration(item.duration_seconds)
+                col_info.markdown(
+                    f'<div class="ytbot-hist-title">{html.escape(title)}</div>'
+                    f'<div class="ytbot-hist-meta">⬆️ {html.escape(upload_str)} • '
+                    f'📅 {html.escape(rec_str)} • {kind_badge} • ⏱️ {html.escape(dur_str)}</div>',
+                    unsafe_allow_html=True,
+                )
                 if item.youtube_url:
                     col_link.link_button(
                         "▶️ YouTube",

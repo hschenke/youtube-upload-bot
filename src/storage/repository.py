@@ -547,13 +547,11 @@ class SqlBotRepository:
         res = self._executor.execute("DELETE FROM video_queue WHERE id = ?", (video_id,))
         return res.affected_rows > 0
 
-    def list_videos(
-        self,
-        status: VideoQueueStatus | None = None,
-        limit: int = DEFAULT_QUERY_LIMIT,
-        *,
-        account_id: str | None = None,
-    ) -> list[VideoQueueItem]:
+    @staticmethod
+    def _build_video_filter_clause(
+        status: VideoQueueStatus | None,
+        account_id: str | None,
+    ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
         if status is not None:
@@ -563,9 +561,38 @@ class SqlBotRepository:
             clauses.append("account_id = ?")
             params.append(account_id)
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where_sql, params
+
+    def count_videos(
+        self,
+        status: VideoQueueStatus | None = None,
+        *,
+        account_id: str | None = None,
+    ) -> int:
+        """Liefert die Gesamtanzahl passender Videos in `video_queue` ohne DB-Begrenzung."""
+        where_sql, params = self._build_video_filter_clause(status, account_id)
+        res = self._executor.execute(
+            f"SELECT COUNT(*) AS cnt FROM video_queue {where_sql}",  # noqa: S608
+            params,
+        )
+        return int(res.rows[0]["cnt"]) if res.rows else 0
+
+    def list_videos(
+        self,
+        status: VideoQueueStatus | None = None,
+        limit: int = DEFAULT_QUERY_LIMIT,
+        *,
+        account_id: str | None = None,
+    ) -> list[VideoQueueItem]:
+        where_sql, params = self._build_video_filter_clause(status, account_id)
+        order_sql = (
+            "COALESCE(uploaded_at, updated_at, imported_at) DESC, id DESC"
+            if status == VideoQueueStatus.UPLOADED
+            else "imported_at DESC, id DESC"
+        )
         params.append(int(limit))
         res = self._executor.execute(
-            f"SELECT * FROM video_queue {where_sql} ORDER BY imported_at DESC LIMIT ?",  # noqa: S608
+            f"SELECT * FROM video_queue {where_sql} ORDER BY {order_sql} LIMIT ?",  # noqa: S608
             params,
         )
         return [row_to_video_queue_item(row) for row in res.rows]

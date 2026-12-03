@@ -93,6 +93,38 @@ _APP_CSS = """
         color: #BAE6FD;
         margin: 0.25rem 0 0.5rem 0;
     }
+    .ytbot-hist-thumb {
+        width: 52px;
+        height: 52px;
+        object-fit: cover;
+        border-radius: 6px;
+        display: block;
+    }
+    .ytbot-hist-thumb-empty {
+        width: 52px;
+        height: 52px;
+        border-radius: 6px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 1.15rem;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .ytbot-hist-title {
+        font-weight: 600;
+        font-size: 0.94rem;
+        line-height: 1.25;
+        margin-bottom: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .ytbot-hist-meta {
+        font-size: 0.79rem;
+        color: #94A3B8;
+        line-height: 1.25;
+    }
     @media (max-width: 768px) {
         .block-container {
             padding-top: 3.5rem !important;
