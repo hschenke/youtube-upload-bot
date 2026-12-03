@@ -125,6 +125,11 @@ _APP_CSS = """
         color: #94A3B8;
         line-height: 1.25;
     }
+    .ytbot-hist-divider {
+        border: none;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        margin: 4px 0;
+    }
     @media (max-width: 768px) {
         .block-container {
             padding-top: 3.5rem !important;

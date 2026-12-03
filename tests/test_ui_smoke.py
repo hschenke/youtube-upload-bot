@@ -236,6 +236,7 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.run(timeout=15)
     assert not app.exception
     assert any("Hochgeladene Videos (10 / 12)" in s.value for s in app.subheader)
+    assert any("ytbot-hist-divider" in md.value for md in app.markdown)
     assert any("12.12.2026 - 15:00" in md.value and "01.08.2026 - 12:00" in md.value for md in app.markdown)
     assert any("UI Clip Title 12" in md.value for md in app.markdown)
     assert not any("UI Clip Title 1<" in md.value or ">UI Clip Title 2<" in md.value for md in app.markdown)

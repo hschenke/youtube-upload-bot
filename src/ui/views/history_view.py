@@ -46,7 +46,9 @@ def render_history_view(
         if not uploaded:
             st.info("Noch keine Videos für dieses Konto hochgeladen.")
         else:
-            for item in uploaded:
+            for idx, item in enumerate(uploaded):
+                if idx > 0:
+                    st.markdown('<hr class="ytbot-hist-divider" />', unsafe_allow_html=True)
                 title = item.generated_title or item.title_override or item.filename
                 col_thumb, col_info, col_link = st.columns(
                     [0.45, 3.85, 0.85],
