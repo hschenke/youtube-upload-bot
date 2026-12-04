@@ -170,6 +170,10 @@ function bindClickListenerOnce() {{
     );
 }}
 
+function isQueueAutoUploader(el) {{
+    return Boolean(el && el.closest && el.closest('[class*="st-key-ytbot_pc_files_"]'));
+}}
+
 function bindUploadGuardOnce() {{
     if (window.__ytbotUploadGuardBound) return;
     window.__ytbotUploadGuardBound = true;
@@ -191,7 +195,7 @@ function bindUploadGuardOnce() {{
                 return;
             }}
             removeBatchLimitAlert();
-            setUploadLock(true);
+            setUploadLock(isQueueAutoUploader(target));
         }},
         true
     );
@@ -212,7 +216,7 @@ function bindUploadGuardOnce() {{
                 return;
             }}
             removeBatchLimitAlert();
-            setUploadLock(true);
+            setUploadLock(isQueueAutoUploader(dropzone));
         }},
         true
     );

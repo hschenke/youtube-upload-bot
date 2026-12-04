@@ -97,6 +97,8 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(busy_overlay.sync_busy_overlay)
     assert "ytbot-busy-overlay" in styles._APP_CSS
     assert "ytbot-upload-locking" in styles._APP_CSS
+    assert "st-key-ytbot_pc_files_" in busy_overlay._BUSY_OVERLAY_JS
+    assert "sync_busy_overlay()" in Path("src/ui/app.py").read_text(encoding="utf-8")
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
     assert callable(test_mode_view.render_test_mode_view)

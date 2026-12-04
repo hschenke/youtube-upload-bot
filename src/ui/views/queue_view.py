@@ -37,7 +37,6 @@ from src.security.sanitization import (
     validate_picker_open_url,
 )
 from src.storage.repository import SqlBotRepository
-from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.formatters import (
     decode_thumbnail_bytes,
     format_bytes,
@@ -967,4 +966,3 @@ def render_queue_view(
     _render_add_videos_card(settings, repository, current_account, accounts)
     _render_controls_card(settings, repository, current_account)
     _render_queue_list_card(settings, repository, current_account)
-    sync_busy_overlay()

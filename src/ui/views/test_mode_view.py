@@ -150,13 +150,16 @@ def render_test_mode_view(
             key=f"ytbot_test_uploader_{current_account.account_id}",
         )
 
+        mode_key = f"ytbot_test_mode_choice_{current_account.account_id}"
+        if st.session_state.get(mode_key) not in _MODE_OPTIONS:
+            st.session_state[mode_key] = _MODE_COMPARE
+
         selected_mode = st.segmented_control(
             "KI-Engine für Test",
             options=list(_MODE_OPTIONS),
-            default=_MODE_COMPARE,
             selection_mode="single",
             required=True,
-            key=f"ytbot_test_mode_choice_{current_account.account_id}",
+            key=mode_key,
             width="stretch",
         )
 

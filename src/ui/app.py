@@ -12,6 +12,7 @@ from src.security.google_oauth import GoogleWebOAuthFlow
 from src.security.web_session import issue_web_session_cookie
 from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
+from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
 from src.ui.state import (
     ensure_app_cache_version,
@@ -254,3 +255,5 @@ def run_streamlit_app() -> None:
         render_test_mode_view(account_settings, repository, current_account)
     else:
         render_settings_view(account_settings, repository, current_account, accounts)
+
+    sync_busy_overlay()
