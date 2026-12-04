@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -378,7 +379,9 @@ def _render_pc_uploader(
                 bar.progress((idx - 1) / max(1, total), text=f"Übertrage {idx}/{total}: {safe_name}")
                 with tempfile.TemporaryDirectory(prefix="ytbot_pc_up_") as tmp_dir:
                     target = get_safe_filepath(Path(tmp_dir), safe_name)
-                    target.write_bytes(file_obj.getbuffer())
+                    file_obj.seek(0)
+                    with target.open("wb") as handle:
+                        shutil.copyfileobj(file_obj, handle, length=1024 * 1024)
                     sha256_hex = compute_file_sha256(target)
                     if repository.is_already_uploaded(
                         content_sha256=sha256_hex,
