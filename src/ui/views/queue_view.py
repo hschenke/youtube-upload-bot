@@ -352,7 +352,7 @@ def _render_pc_uploader(
 ) -> None:
     nonce = int(st.session_state.get(_PC_UPLOADER_NONCE_KEY) or 0)
     allow_duplicates = st.checkbox(
-        "Duplikate erlauben (z. B. für Tests)",
+        "Duplikate erlauben",
         value=False,
         key=f"ytbot_pc_allow_dups_{current_account.account_id}",
     )
@@ -391,7 +391,9 @@ def _render_pc_uploader(
         st.markdown(
             "<style>"
             "button, a[data-testid^='stBaseButton'], div[data-testid='stSegmentedControl'], "
-            "div[data-testid='stSelectbox'] { pointer-events: none !important; opacity: 0.45 !important; }"
+            "div[data-testid='stSelectbox'], div[data-testid='stFileUploader'], "
+            "section[data-testid='stFileUploaderDropzone'] "
+            "{ pointer-events: none !important; opacity: 0.45 !important; }"
             "</style>",
             unsafe_allow_html=True,
         )

@@ -196,7 +196,9 @@ _APP_CSS = """
     body.ytbot-upload-locking button,
     body.ytbot-upload-locking a[data-testid^="stBaseButton"],
     body.ytbot-upload-locking div[data-testid="stSegmentedControl"],
-    body.ytbot-upload-locking div[data-testid="stSelectbox"] {
+    body.ytbot-upload-locking div[data-testid="stSelectbox"],
+    body.ytbot-upload-locking div[data-testid="stFileUploader"],
+    body.ytbot-upload-locking section[data-testid="stFileUploaderDropzone"] {
         pointer-events: none !important;
         opacity: 0.45 !important;
         cursor: not-allowed !important;
