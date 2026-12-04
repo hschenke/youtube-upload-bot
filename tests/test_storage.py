@@ -300,3 +300,52 @@ def test_per_account_skipped_upload_dates_persistence_and_pruning(
         )
     finally:
         repo.close()
+
+
+def test_is_already_uploaded_include_queued_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "dup_queue.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_dup_q1",
+                filename="dup_test.mov",
+                mime_type="video/quicktime",
+                size_bytes=4096,
+            ),
+            account_id="acct_a",
+            content_sha256="sha_dup_123",
+        )
+        assert (
+            repo.is_already_uploaded(
+                content_sha256="sha_dup_123",
+                account_id="acct_a",
+                include_queued=False,
+            )
+            is False
+        )
+        assert (
+            repo.is_already_uploaded(
+                content_sha256="sha_dup_123",
+                account_id="acct_a",
+                include_queued=True,
+            )
+            is True
+        )
+        assert (
+            repo.is_already_uploaded(
+                content_sha256="sha_dup_123",
+                account_id="acct_b",
+                include_queued=True,
+            )
+            is False
+        )
+    finally:
+        repo.close()

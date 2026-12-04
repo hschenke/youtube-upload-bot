@@ -280,6 +280,9 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert app.session_state["ytbot_queue_import_source"] == "📁 Lokal"
     assert any("drive.google.com" in md.value for md in app.markdown)
     assert any("ytbot-upload-danger" in md.value for md in app.markdown)
+    dup_checks = [cb for cb in app.checkbox if "Duplikate erlauben" in cb.label]
+    assert len(dup_checks) == 1
+    assert dup_checks[0].value is False
     assert not any("Vom Rechner" in md.value for md in app.markdown)
     assert not any("Vom Rechner" in b.label for b in app.button)
     assert not any("Vom Rechner" in c.value for c in app.caption)

@@ -9,6 +9,7 @@ from src.domain.enums import SelectionOrder, VideoOrientation, VideoQueueStatus
 from src.domain.models import MediaProbeResult, UploadProfile, VideoQueueItem
 from src.media.filter_engine import evaluate_video_for_profile, select_candidates
 from src.media.probe import (
+    clear_geocode_cache,
     parse_ffprobe_payload,
     parse_iso6709_location,
     resolve_probe_location_name,
@@ -148,9 +149,15 @@ def test_parse_iso6709_location_and_ffprobe_gps_extraction(
     assert res.location_lon == 8.5417
     assert res.location_name is None
 
-    monkeypatch.setattr(
-        "src.media.probe.requests.get",
-        lambda *args, **kwargs: SimpleNamespace(
+    clear_geocode_cache()
+    monkeypatch.setattr("src.media.probe.time.sleep", lambda _secs: None)
+
+    http_calls = 0
+
+    def _ok_geocode(*args: object, **kwargs: object) -> object:
+        nonlocal http_calls
+        http_calls += 1
+        return SimpleNamespace(
             status_code=200,
             json=lambda: {
                 "address": {
@@ -159,11 +166,42 @@ def test_parse_iso6709_location_and_ffprobe_gps_extraction(
                     "country": "Switzerland",
                 }
             },
-        ),
-    )
+        )
+
+    monkeypatch.setattr("src.media.probe.requests.get", _ok_geocode)
     assert resolve_probe_location_name(res) == "Zurich, Switzerland"
+    assert http_calls == 1
+    # Koordinaten-Cache trifft bei nahezu identischen Koordinaten ohne zweiten HTTP-Call
+    assert reverse_geocode_location(47.37691, 8.54172) == "Zurich, Switzerland"
+    assert http_calls == 1
+
+    # Retry bei HTTP 429 liefert beim zweiten Versuch den Ortsnamen
+    clear_geocode_cache()
+    retry_attempts = 0
+
+    def _rate_limited_then_ok(*args: object, **kwargs: object) -> object:
+        nonlocal retry_attempts
+        retry_attempts += 1
+        if retry_attempts == 1:
+            return SimpleNamespace(status_code=429, json=lambda: {})
+        return SimpleNamespace(
+            status_code=200,
+            json=lambda: {
+                "address": {
+                    "county": "Galveston County",
+                    "state": "Texas",
+                    "country": "United States",
+                }
+            },
+        )
+
+    monkeypatch.setattr("src.media.probe.requests.get", _rate_limited_then_ok)
+    assert reverse_geocode_location(29.3013, -94.7977) == "Galveston County, Texas, United States"
+    assert retry_attempts == 2
 
     # Bei Netzwerkfehler liefert Reverse Geocoding sauber None (keine Exception)
+    clear_geocode_cache()
+
     def _boom(*args: object, **kwargs: object) -> object:
         import requests
 

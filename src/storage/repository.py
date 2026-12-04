@@ -275,6 +275,7 @@ class SqlBotRepository:
         photos_media_id: str | None = None,
         content_sha256: str | None = None,
         account_id: str | None = None,
+        include_queued: bool = False,
     ) -> bool:
         """Dreifache Duplikatsprüfung über Drive-ID, Photos-ID und Content-SHA256 (pro Konto)."""
         clauses: list[str] = []
@@ -291,12 +292,17 @@ class SqlBotRepository:
         if not clauses:
             return False
 
+        status_clause = (
+            "status IN ('uploaded', 'queued', 'uploading')"
+            if include_queued
+            else "status = 'uploaded'"
+        )
         where_expr = " OR ".join(clauses)
         if account_id:
-            sql = f"SELECT id FROM video_queue WHERE status = 'uploaded' AND account_id = ? AND ({where_expr}) LIMIT 1"  # noqa: S608
+            sql = f"SELECT id FROM video_queue WHERE {status_clause} AND account_id = ? AND ({where_expr}) LIMIT 1"  # noqa: S608
             exec_params = [account_id, *params]
         else:
-            sql = f"SELECT id FROM video_queue WHERE status = 'uploaded' AND ({where_expr}) LIMIT 1"  # noqa: S608
+            sql = f"SELECT id FROM video_queue WHERE {status_clause} AND ({where_expr}) LIMIT 1"  # noqa: S608
             exec_params = params
         res = self._executor.execute(sql, exec_params)
         return bool(res.rows)

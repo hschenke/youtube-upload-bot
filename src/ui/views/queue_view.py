@@ -351,6 +351,11 @@ def _render_pc_uploader(
     current_account: GoogleAccountRecord,
 ) -> None:
     nonce = int(st.session_state.get(_PC_UPLOADER_NONCE_KEY) or 0)
+    allow_duplicates = st.checkbox(
+        "Duplikate erlauben (z. B. für Tests)",
+        value=False,
+        key=f"ytbot_pc_allow_dups_{current_account.account_id}",
+    )
     uploaded_files = st.file_uploader(
         "Lokale Videos auswählen (MP4, MOV, M4V, WEBM)",
         type=["mp4", "mov", "m4v", "webm"],
@@ -429,9 +434,10 @@ def _render_pc_uploader(
                         with target.open("wb") as handle:
                             shutil.copyfileobj(file_obj, handle, length=1024 * 1024)
                         sha256_hex = compute_file_sha256(target)
-                        if repository.is_already_uploaded(
+                        if not allow_duplicates and repository.is_already_uploaded(
                             content_sha256=sha256_hex,
                             account_id=current_account.account_id,
+                            include_queued=True,
                         ):
                             skipped += 1
                             continue

@@ -262,6 +262,7 @@ class UploadPipelineService:
             if self._repo.is_already_uploaded(
                 photos_media_id=item.media_id,
                 account_id=self._account_id,
+                include_queued=True,
             ):
                 skipped += 1
                 continue
@@ -272,6 +273,7 @@ class UploadPipelineService:
                     if self._repo.is_already_uploaded(
                         content_sha256=sha256_hex,
                         account_id=self._account_id,
+                        include_queued=True,
                     ):
                         skipped += 1
                         continue

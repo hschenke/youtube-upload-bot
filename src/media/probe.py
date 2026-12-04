@@ -8,6 +8,8 @@ import json
 import math
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,10 @@ import requests
 from src.config.constants import (
     FFMPEG_THUMBNAIL_TIMEOUT_SECONDS,
     FFPROBE_TIMEOUT_SECONDS,
+    GEOCODING_CACHE_COORD_PRECISION,
+    GEOCODING_MAX_RETRIES,
+    GEOCODING_MIN_INTERVAL_SECONDS,
+    GEOCODING_RETRY_BACKOFF_SECONDS,
     GEOCODING_TIMEOUT_SECONDS,
     GEOCODING_USER_AGENT,
     HASH_CHUNK_SIZE_BYTES,
@@ -28,6 +34,10 @@ from src.domain.models import MediaProbeResult
 
 _ISO6709_RE = re.compile(r"^\s*([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_RETRYABLE_GEOCODE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_GEOCODE_LOCK = threading.Lock()
+_GEOCODE_CACHE: dict[tuple[float, float], str] = {}
+_LAST_GEOCODE_MONO: float = 0.0
 
 
 def compute_file_sha256(file_path: Path) -> str:
@@ -183,32 +193,26 @@ def _extract_location_tags(
     return None, None, clean_name or None
 
 
-def reverse_geocode_location(lat: float, lon: float) -> str | None:
-    """Löst GPS-Koordinaten best-effort über OpenStreetMap Nominatim zu einem Ortsnamen auf."""
-    if not (math.isfinite(lat) and math.isfinite(lon)):
-        return None
-    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-        return None
+def clear_geocode_cache() -> None:
+    """Leert den In-Memory-Koordinaten-Cache und setzt das Rate-Limit-Tracking zurück."""
+    global _LAST_GEOCODE_MONO
+    with _GEOCODE_LOCK:
+        _GEOCODE_CACHE.clear()
+        _LAST_GEOCODE_MONO = 0.0
 
-    try:
-        resp = requests.get(
-            NOMINATIM_REVERSE_URL,
-            params={
-                "format": "jsonv2",
-                "lat": f"{lat:.5f}",
-                "lon": f"{lon:.5f}",
-                "zoom": "10",
-                "accept-language": "en",
-            },
-            headers={"User-Agent": GEOCODING_USER_AGENT},
-            timeout=GEOCODING_TIMEOUT_SECONDS,
-        )
-        if resp.status_code != 200:
-            return None
-        payload = resp.json()
-    except (requests.RequestException, ValueError):
-        return None
 
+def _wait_nominatim_rate_limit() -> None:
+    """Erzwingt mindestens `GEOCODING_MIN_INTERVAL_SECONDS` zwischen Nominatim-Aufrufen."""
+    global _LAST_GEOCODE_MONO
+    with _GEOCODE_LOCK:
+        now = time.monotonic()
+        elapsed = now - _LAST_GEOCODE_MONO
+        if _LAST_GEOCODE_MONO > 0 and elapsed < GEOCODING_MIN_INTERVAL_SECONDS:
+            time.sleep(GEOCODING_MIN_INTERVAL_SECONDS - elapsed)
+        _LAST_GEOCODE_MONO = time.monotonic()
+
+
+def _parse_nominatim_location(payload: Any) -> str | None:
     if not isinstance(payload, dict):
         return None
 
@@ -236,6 +240,65 @@ def reverse_geocode_location(lat: float, lon: float) -> str | None:
 
     joined = ", ".join(parts).strip()
     return joined[:120] if joined else None
+
+
+def reverse_geocode_location(lat: float, lon: float) -> str | None:
+    """Löst GPS-Koordinaten gecached, rate-limited & mit Retry über Nominatim auf."""
+    if not (math.isfinite(lat) and math.isfinite(lon)):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return None
+
+    cache_key = (
+        round(lat, GEOCODING_CACHE_COORD_PRECISION),
+        round(lon, GEOCODING_CACHE_COORD_PRECISION),
+    )
+    with _GEOCODE_LOCK:
+        cached = _GEOCODE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    params = {
+        "format": "jsonv2",
+        "lat": f"{lat:.5f}",
+        "lon": f"{lon:.5f}",
+        "zoom": "10",
+        "accept-language": "en",
+    }
+    headers = {"User-Agent": GEOCODING_USER_AGENT}
+
+    for attempt in range(GEOCODING_MAX_RETRIES + 1):
+        _wait_nominatim_rate_limit()
+        try:
+            resp = requests.get(
+                NOMINATIM_REVERSE_URL,
+                params=params,
+                headers=headers,
+                timeout=GEOCODING_TIMEOUT_SECONDS,
+            )
+        except requests.RequestException:
+            if attempt < GEOCODING_MAX_RETRIES:
+                time.sleep(GEOCODING_RETRY_BACKOFF_SECONDS * (attempt + 1))
+                continue
+            return None
+
+        if resp.status_code == 200:
+            try:
+                payload = resp.json()
+            except ValueError:
+                return None
+            resolved = _parse_nominatim_location(payload)
+            if resolved:
+                with _GEOCODE_LOCK:
+                    _GEOCODE_CACHE[cache_key] = resolved
+            return resolved
+
+        if resp.status_code in _RETRYABLE_GEOCODE_STATUS_CODES and attempt < GEOCODING_MAX_RETRIES:
+            time.sleep(GEOCODING_RETRY_BACKOFF_SECONDS * (attempt + 1))
+            continue
+        return None
+
+    return None
 
 
 def resolve_probe_location_name(probe: MediaProbeResult | None) -> str | None:
