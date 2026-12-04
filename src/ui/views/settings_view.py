@@ -1,12 +1,30 @@
-"""Settings-Seite: Multi-Account-Verwaltung, Zeitplan & kontospezifischer Resend-Key."""
+"""Settings-Seite: Multi-Account-Verwaltung, AI-Brain-Policy, Zeitplan & Resend-Key."""
 
 from __future__ import annotations
 
+import html
 from dataclasses import replace
 
 import streamlit as st
 
-from src.config.constants import FULL_HOUR_UPLOAD_OPTIONS, SUPPORTED_SCHEDULE_TIMEZONES
+try:
+    import ai_brain
+    from ai_brain import AppBrainPolicy, BrainError, BrainTier
+except ImportError:  # pragma: no cover
+    ai_brain = None  # type: ignore[assignment]
+    AppBrainPolicy = None  # type: ignore[assignment, misc]
+    BrainTier = None  # type: ignore[assignment, misc]
+
+    class BrainError(Exception):  # type: ignore[no-redef]
+        """Fallback-Exception, falls ai_brain nicht installiert ist."""
+
+
+from src.ai.metadata_generator import is_ai_brain_configured
+from src.config.constants import (
+    AI_BRAIN_CALLER_NAME,
+    FULL_HOUR_UPLOAD_OPTIONS,
+    SUPPORTED_SCHEDULE_TIMEZONES,
+)
 from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
@@ -21,6 +39,12 @@ _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 _SETTINGS_FLASH_KEY = "ytbot_settings_flash"
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
+
+_TIER_LABELS: dict[str, str] = {
+    "fast": "Fast",
+    "standard": "Standard",
+    "deep": "Deep",
+}
 
 
 def _render_google_accounts_section(
@@ -67,6 +91,7 @@ def _render_google_accounts_section(
                 repository.update_web_session_account(session_id, switch_id)
             repository.set_active_google_account(switch_id)
             st.session_state.pop("ytbot_queue_picker_session", None)
+            st.session_state.pop("ytbot_test_mode_state", None)
             invalidate_app_cache()
             st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Aktives Google-Konto gewechselt.")
             st.rerun()
@@ -107,6 +132,102 @@ def _render_google_accounts_section(
             st.error(str(exc))
 
 
+def _render_ai_brain_section(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+) -> None:
+    if not is_ai_brain_configured() or ai_brain is None or BrainTier is None or AppBrainPolicy is None:
+        return
+
+    with st.container(border=True):
+        st.subheader("🧠 AI-Brain")
+
+        policy = None
+        backend_name = ""
+        connect_error = ""
+        try:
+            with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+                policy = brain.get_app_policy()
+                backend_name = str(getattr(brain, "backend_name", "") or "Cloud")
+        except (BrainError, Exception) as exc:
+            connect_error = type(exc).__name__
+
+        if policy is not None:
+            tier_badge = _TIER_LABELS.get(str(policy.llm_tier.value).lower(), str(policy.llm_tier.value))
+            budget_badge = "Paid" if policy.allow_paid else "Free"
+            active_badge = "Active" if settings.use_ai_brain else "Paused"
+            safe_backend = html.escape(backend_name)
+            st.caption(
+                f"Status: `Connected` ({safe_backend}) • Mode: `{active_badge}` • "
+                f"Tier: `{tier_badge}` • Budget: `{budget_badge}`"
+            )
+        else:
+            st.warning(
+                "AI-Brain derzeit nicht erreichbar – automatischer Fallback auf Gemini Direkt aktiv"
+                + (f" ({connect_error})." if connect_error else ".")
+            )
+
+        tier_options = [BrainTier.FAST, BrainTier.STANDARD, BrainTier.DEEP]
+        with st.form(f"ai_brain_policy_form_{current_account.account_id}"):
+            use_ai_brain = st.checkbox(
+                "AI-Brain verwenden",
+                value=settings.use_ai_brain,
+                help="Wenn deaktiviert, nutzt der Bot direkt die klassische Gemini-Anbindung.",
+            )
+            selected_tier = policy.llm_tier if policy is not None else BrainTier.STANDARD
+            selected_allow_paid = policy.allow_paid if policy is not None else False
+            if policy is not None:
+                tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 1
+                c_tier, c_budget = st.columns(2)
+                selected_tier = c_tier.selectbox(
+                    "LLM-Tier",
+                    options=tier_options,
+                    index=tier_idx,
+                    format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
+                )
+                selected_allow_paid = c_budget.selectbox(
+                    "Budget",
+                    options=[False, True],
+                    index=1 if policy.allow_paid else 0,
+                    format_func=lambda paid: "Paid erlaubt" if paid else "Free ($0)",
+                )
+
+            brain_submitted = st.form_submit_button(
+                "💾 AI-Brain speichern",
+                type="primary",
+                width="stretch",
+            )
+
+        brain_status = st.container()
+        if brain_submitted:
+            repository.save_runtime_settings(
+                {"use_ai_brain": "true" if use_ai_brain else "false"},
+                account_id=current_account.account_id,
+            )
+            if policy is not None:
+                try:
+                    with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+                        brain.set_app_policy(
+                            AppBrainPolicy(
+                                llm_tier=selected_tier,
+                                search_tier=policy.search_tier,
+                                allow_paid=bool(selected_allow_paid),
+                                maps_mode=policy.maps_mode,
+                            )
+                        )
+                except (BrainError, Exception) as exc:
+                    invalidate_app_cache()
+                    brain_status.error(
+                        f"Toggle gespeichert, aber AI-Brain-Policy fehlgeschlagen ({type(exc).__name__})."
+                    )
+                    return
+
+            invalidate_app_cache()
+            st.session_state[_SETTINGS_FLASH_KEY] = ("success", "AI-Brain-Einstellungen gespeichert.")
+            st.rerun()
+
+
 def _render_runtime_settings_section(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -114,6 +235,7 @@ def _render_runtime_settings_section(
 ) -> None:
     channel_title = current_account.youtube_channel_title or current_account.email
     has_own_resend_key = repository.has_account_resend_api_key(current_account.account_id)
+    ai_brain_active = is_ai_brain_configured() and settings.use_ai_brain
 
     with st.container(border=True):
         st.subheader(f"Einstellungen ({channel_title})")
@@ -147,12 +269,18 @@ def _render_runtime_settings_section(
             )
             schedule_timezone = s2.selectbox("Zeitzone", options=tz_options, index=tz_idx)
 
-            c1, c2 = st.columns(2)
-            gemini_model = c1.selectbox("Gemini Modell", options=models, index=model_idx)
-            staging_name = c2.text_input(
-                "Drive Staging-Ordner",
-                value=settings.drive_staging_folder_name,
-            )
+            if ai_brain_active:
+                staging_name = st.text_input(
+                    "Drive Staging-Ordner",
+                    value=settings.drive_staging_folder_name,
+                )
+            else:
+                c1, c2 = st.columns(2)
+                gemini_model = c1.selectbox("Gemini Modell", options=models, index=model_idx)
+                staging_name = c2.text_input(
+                    "Drive Staging-Ordner",
+                    value=settings.drive_staging_folder_name,
+                )
 
             st.divider()
             st.markdown("**📧 E-Mail (Resend)**")
@@ -173,6 +301,12 @@ def _render_runtime_settings_section(
             notify_empty = cb3.checkbox("Mail bei leerer Queue", value=settings.notify_on_empty_queue)
 
             with st.expander("Erweitert"):
+                if ai_brain_active:
+                    gemini_model = st.selectbox(
+                        "Gemini Modell (Fallback)",
+                        options=models,
+                        index=model_idx,
+                    )
                 e1, e2 = st.columns(2)
                 email_from = e1.text_input("Absender", value=settings.email_from)
                 streamlit_url = e2.text_input("App-URL", value=settings.streamlit_app_url)
@@ -221,7 +355,9 @@ def _render_runtime_settings_section(
             clean_new_key = resend_key_input.strip()
             if clean_new_key:
                 if not settings.has_oauth_encryption_configured:
-                    st.error("OAUTH_ENCRYPTION_KEY fehlt – API-Key konnte nicht verschlüsselt werden.")
+                    mail_status.error(
+                        "OAUTH_ENCRYPTION_KEY fehlt – API-Key konnte nicht verschlüsselt werden."
+                    )
                     return
                 repository.save_account_resend_api_key(
                     current_account.account_id,
@@ -248,4 +384,5 @@ def render_settings_view(
         else:
             st.error(msg)
     _render_google_accounts_section(settings, repository, current_account, accounts)
+    _render_ai_brain_section(settings, repository, current_account)
     _render_runtime_settings_section(settings, repository, current_account)

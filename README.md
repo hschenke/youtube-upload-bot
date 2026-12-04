@@ -13,6 +13,7 @@ Streamlit Cloud Web-App (Desktop & Mobile-First Top-Bar)
    ├─► Verschlüsseltes 30-Tage-Browser-Cookie (AES-256-GCM + Server-Session in Turso)
    ├─► Top-Bar Account-Switcher (isoliert Queue, Historie, Drive-Ordner & Zeitplan je Kanal)
    ├─► 3 klare Tabs: 🎬 Queue (Startseite) • 📺 Historie • ⚙️ Settings
+   ├─► Zusätzlich: 🧪 Testmodus (Unlisted-Short-Upload & KI-Vergleich Alt vs. Neu)
    ├─► Cross-Account Google Photos Picker & PC-Upload -> eigene chronologische Queue
    ├─► Queue-Karten mit Video-Thumbnail, Aufnahme-Datum & Drive-Videolink
    └─► Zeitplan & Non-Secret Settings je Google-Konto in Turso DB
@@ -22,7 +23,7 @@ cron-job.org (`*/15 * * * *` -> GitHub `workflow_dispatch` mit `respect_schedule
    ├─► Body: `{"ref":"main","inputs":{"respect_schedule":"true"}}`
    ├─► Prüft DB-Zeitplan je Kanal via `--check-due` und lädt einmal täglich zur konfigurierten Uhrzeit hoch
    ├─► ffprobe (Rotation-aware Hochkant/Querformat) + Thumbnail-Extraktion
-   ├─► Gemini Interactions API + Files API (100 % automatische Metadaten)
+   ├─► AI-Brain Framework (`AI_BRAIN_KEY`, Tier-Routing) mit automatischem Fallback auf Gemini Direkt & Template
    ├─► YouTube Data API v3 (Short bei Hochkant ≤180s, sonst Standard-Video)
    ├─► Drive Staging Kopie → Papierkorb
    └─► E-Mail-Benachrichtigung (Resend)
@@ -50,10 +51,13 @@ cron-job.org (`*/15 * * * *` -> GitHub `workflow_dispatch` mit `respect_schedule
    - `GOOGLE_CLIENT_ID` und `GOOGLE_CLIENT_SECRET` als Secret hinterlegen.
 
 ### 3. Nur echte Secrets hinterlegen
-Ausschließlich diese **7 Secrets** werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
-`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`.
+Ausschließlich diese Secrets werden bei **GitHub Actions** und **Streamlit Cloud** benötigt:
+`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY` sowie für die Video-KI **`AI_BRAIN_KEY`** (1-Secret Plug-&-Play über das zentrale `ai_brain`-Framework) und/oder **`GEMINI_API_KEY`** (Direktanbindung).
 
-Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, optionaler eigener `RESEND_API_KEY` je Konto, `EMAIL_FROM`, `STREAMLIT_APP_URL`) stellst du bequem pro Konto in der Web-App unter **⚙️ Settings** ein – als E-Mail-Empfänger wird automatisch die Adresse des jeweiligen Google-Kontos genutzt.
+- **Mehrstufiger KI-Fallback:** Ist `AI_BRAIN_KEY` gesetzt und unter **⚙️ Settings → 🧠 AI-Brain** aktiviert, läuft die multimodale Videoanalyse automatisch über `ai_brain` (`AppBrainPolicy`: `Fast` / `Standard` / `Deep` & `Free ($0)` / `Paid`). Ist AI-Brain deaktiviert, nicht konfiguriert oder tritt ein `BrainError` auf, fällt der Bot automatisch und nahtlos auf die direkte `GEMINI_API_KEY`-Implementierung (`GeminiVideoMetadataGenerator`) zurück – und bei Bedarf zuletzt auf den deterministischen `TemplateVideoMetadataGenerator`.
+- **🧪 Testmodus:** Im Tab **🧪 Testmodus** kannst du ein Short-Video direkt vom Rechner hochladen, beide KIs (**AI-Brain** vs. **Gemini Direkt**) direkt miteinander vergleichen und das gewünschte Ergebnis als **Nicht gelistet (`unlisted`)** auf YouTube testen – völlig isoliert von Queue, Google Drive und Tageszeitplan.
+
+Alle anderen Einstellungen (tägliche Upload-Uhrzeit, Zeitzone, `use_ai_brain`, `GEMINI_MODEL`, `GOOGLE_DRIVE_STAGING_FOLDER_NAME`, optionaler eigener `RESEND_API_KEY` je Konto, `EMAIL_FROM`, `STREAMLIT_APP_URL`) stellst du bequem pro Konto in der Web-App unter **⚙️ Settings** ein – als E-Mail-Empfänger wird automatisch die Adresse des jeweiligen Google-Kontos genutzt.
 
 ### 4. Nutzung im Alltag
 1. Web-App öffnen und mit **🔐 Mit Google anmelden** einloggen (dieser Browser bleibt per verschlüsseltem 30-Tage-Cookie automatisch angemeldet, bis du auf **🚪 Abmelden** klickst).

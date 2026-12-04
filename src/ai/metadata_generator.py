@@ -1,16 +1,28 @@
-"""Video-Analyse via Google Gemini Interactions API + Files API sowie Template-Fallback."""
+"""Video-Analyse via AI-Brain Framework, Google Gemini API sowie Template-Fallback."""
 
 from __future__ import annotations
 
 import logging
 import re
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
 from google import genai
 
+try:
+    import ai_brain
+    from ai_brain import BrainError
+except ImportError:  # pragma: no cover
+    ai_brain = None  # type: ignore[assignment]
+
+    class BrainError(Exception):  # type: ignore[no-redef]
+        """Fallback-Exception, falls ai_brain nicht installiert ist."""
+
+
 from src.config.constants import (
+    AI_BRAIN_CALLER_NAME,
     CANDIDATE_MODELS,
     GEMINI_FILE_MAX_WAIT_SECONDS,
     GEMINI_FILE_POLL_INTERVAL_SECONDS,
@@ -38,6 +50,41 @@ class VideoMetadataGenerator(Protocol):
         video: VideoQueueItem,
         profile: UploadProfile,
     ) -> GeneratedVideoMetadata: ...
+
+
+def is_ai_brain_configured() -> bool:
+    """Prüft schnell und ohne Netzwerkanfrage, ob ein gültiger `AI_BRAIN_KEY` gesetzt ist."""
+    return bool(ai_brain is not None and ai_brain.is_configured())
+
+
+def build_video_metadata_prompt(video: VideoQueueItem, profile: UploadProfile) -> str:
+    """Erstellt den einheitlichen multimodalen Analyse-Prompt für AI-Brain und Gemini Direkt."""
+    req_tags = ", ".join(profile.required_hashtags) if profile.required_hashtags else "none"
+    location_info = (
+        video.location_name.strip()
+        if video.location_name and video.location_name.strip()
+        else "unknown (include in title & description only if clearly recognizable from visuals/audio, otherwise omit)"
+    )
+    return (
+        f"{profile.ai_prompt.strip()}\n\n"
+        f"Video context:\n"
+        f"- Original filename: {video.filename}\n"
+        f"- Recorded at: {video.recorded_at or 'unknown'}\n"
+        f"- Filming location: {location_info}\n"
+        f"- Duration (seconds): {video.duration_seconds or 'unknown'}\n"
+        f"- Target language: {profile.language}\n"
+        f"- Required hashtags to include: {req_tags}\n"
+        f"Constraints: Title max 95 chars, no '<' or '>', hashtags as #Tag list. "
+        f"If a filming location is known or clearly recognizable, include it naturally in both the title and description."
+    )
+
+
+def build_video_system_instruction(profile: UploadProfile) -> str:
+    """Erstellt die einheitliche System-Instruction für strukturierte YouTube-Metadaten."""
+    return (
+        f"You are a YouTube metadata expert. Write all output in language '{profile.language}'. "
+        "Return strictly valid JSON matching the schema without angle brackets (< or >)."
+    )
 
 
 def _extract_interaction_text(interaction: Any) -> str:
@@ -123,6 +170,8 @@ def compose_final_metadata(
 class TemplateVideoMetadataGenerator:
     """Deterministischer Fallback-Generator ohne externe KI-Abhängigkeit."""
 
+    last_model_used: str = "template"
+
     def generate(
         self,
         video_path: Path,  # noqa: ARG002
@@ -154,6 +203,50 @@ class TemplateVideoMetadataGenerator:
         return compose_final_metadata(raw, profile, video)
 
 
+class AIBrainVideoMetadataGenerator:
+    """Analysiert Videos multimodal über das zentrale `ai_brain`-Framework (`AI_BRAIN_KEY`)."""
+
+    def __init__(
+        self,
+        *,
+        caller: str = AI_BRAIN_CALLER_NAME,
+        tier: str = "auto",
+    ) -> None:
+        self._caller = caller
+        self._tier = tier
+        self.last_model_used: str = ""
+
+    def generate(
+        self,
+        video_path: Path,
+        video: VideoQueueItem,
+        profile: UploadProfile,
+    ) -> GeneratedVideoMetadata:
+        """Analysiert `video_path` über `brain.analyze_video_structured` mit `tier='auto'`."""
+        if ai_brain is None:
+            raise LLMProviderError("ai_brain-Paket ist nicht installiert.")
+
+        prompt = build_video_metadata_prompt(video, profile)
+        system_instruction = build_video_system_instruction(profile)
+
+        with ai_brain.connect(caller=self._caller) as brain:
+            parsed, model_used = brain.analyze_video_structured(
+                video_path,
+                prompt,
+                GeneratedVideoMetadata,
+                mime_type=video.mime_type or "video/mp4",
+                tier=self._tier,
+                system_instruction=system_instruction,
+            )
+        self.last_model_used = str(model_used or "")
+        logger.info(
+            "AI-Brain Video-Analyse erfolgreich (Modell: %s) für '%s'.",
+            self.last_model_used or "unbekannt",
+            video.filename,
+        )
+        return compose_final_metadata(parsed, profile, video)
+
+
 class GeminiVideoMetadataGenerator:
     """Analysiert Videos multimodal mit Gemini Files API + Interactions API."""
 
@@ -167,6 +260,7 @@ class GeminiVideoMetadataGenerator:
         self._settings = settings
         self._client = client or self._create_client(settings.gemini_api_key)
         self._models = self._build_model_chain(settings)
+        self.last_model_used: str = ""
 
     @staticmethod
     def _create_client(api_key: str) -> genai.Client:
@@ -225,10 +319,7 @@ class GeminiVideoMetadataGenerator:
         try:
             uploaded = self._upload_and_wait_active(video_path, video.mime_type)
             prompt = self._build_prompt(video, profile)
-            system_instruction = (
-                f"You are a YouTube metadata expert. Write all output in language '{profile.language}'. "
-                "Return strictly valid JSON matching the schema without angle brackets (< or >)."
-            )
+            system_instruction = build_video_system_instruction(profile)
 
             last_exc: Exception | None = None
             for attempt in range(LLM_MAX_ATTEMPTS):
@@ -258,6 +349,7 @@ class GeminiVideoMetadataGenerator:
                     if not raw_text:
                         raise ValueError("Leere JSON-Antwort von Gemini erhalten.")
                     parsed = GeneratedVideoMetadata.model_validate_json(raw_text)
+                    self.last_model_used = model_name
                     return compose_final_metadata(parsed, profile, video)
                 except Exception as exc:
                     last_exc = exc
@@ -278,21 +370,51 @@ class GeminiVideoMetadataGenerator:
 
     @staticmethod
     def _build_prompt(video: VideoQueueItem, profile: UploadProfile) -> str:
-        req_tags = ", ".join(profile.required_hashtags) if profile.required_hashtags else "none"
-        location_info = (
-            video.location_name.strip()
-            if video.location_name and video.location_name.strip()
-            else "unknown (include in title & description only if clearly recognizable from visuals/audio, otherwise omit)"
-        )
-        return (
-            f"{profile.ai_prompt.strip()}\n\n"
-            f"Video context:\n"
-            f"- Original filename: {video.filename}\n"
-            f"- Recorded at: {video.recorded_at or 'unknown'}\n"
-            f"- Filming location: {location_info}\n"
-            f"- Duration (seconds): {video.duration_seconds or 'unknown'}\n"
-            f"- Target language: {profile.language}\n"
-            f"- Required hashtags to include: {req_tags}\n"
-            f"Constraints: Title max 95 chars, no '<' or '>', hashtags as #Tag list. "
-            f"If a filming location is known or clearly recognizable, include it naturally in both the title and description."
-        )
+        return build_video_metadata_prompt(video, profile)
+
+
+class FallbackVideoMetadataGenerator:
+    """Führt Video-Metadaten-Generatoren geordnet mit automatischem Fallback aus."""
+
+    def __init__(self, generators: Sequence[tuple[str, VideoMetadataGenerator]]) -> None:
+        if not generators:
+            raise ValueError("Mindestens ein VideoMetadataGenerator wird benötigt.")
+        self._generators = list(generators)
+        self.last_engine_used: str = ""
+        self.last_model_used: str = ""
+
+    def generate(
+        self,
+        video_path: Path,
+        video: VideoQueueItem,
+        profile: UploadProfile,
+    ) -> GeneratedVideoMetadata:
+        last_exc: Exception | None = None
+        total = len(self._generators)
+        for idx, (engine_name, generator) in enumerate(self._generators):
+            try:
+                result = generator.generate(video_path, video, profile)
+                self.last_engine_used = engine_name
+                self.last_model_used = str(getattr(generator, "last_model_used", "") or "")
+                return result
+            except Exception as exc:
+                last_exc = exc
+                next_name = self._generators[idx + 1][0] if idx + 1 < total else ""
+                if next_name:
+                    logger.warning(
+                        "%s fehlgeschlagen für '%s' (%s: %s) – wechsle auf Fallback '%s'.",
+                        engine_name,
+                        video.filename,
+                        type(exc).__name__,
+                        str(exc)[:180],
+                        next_name,
+                    )
+                else:
+                    logger.warning(
+                        "%s fehlgeschlagen für '%s' (%s: %s) – kein weiterer Fallback verfügbar.",
+                        engine_name,
+                        video.filename,
+                        type(exc).__name__,
+                        str(exc)[:180],
+                    )
+        raise LLMProviderError(f"Alle Metadaten-Generatoren fehlgeschlagen: {last_exc}")

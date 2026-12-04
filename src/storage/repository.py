@@ -53,6 +53,7 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
         "skipped_upload_dates",
         "drive_staging_folder_name",
         "drive_staging_folder_id",
+        "use_ai_brain",
         "gemini_model",
         "email_to",
         "notify_on_upload",
@@ -952,6 +953,7 @@ class SqlBotRepository:
         return replace(
             base,
             allowed_google_emails=allowed_emails,
+            use_ai_brain=_pick_bool("use_ai_brain", base.use_ai_brain),
             gemini_model=model,
             drive_staging_folder_name=_pick_str(
                 "drive_staging_folder_name", base.drive_staging_folder_name

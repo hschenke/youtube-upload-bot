@@ -19,7 +19,7 @@ from src.security.crypto import generate_encryption_key
 from src.storage.repository import create_repository
 from src.ui import app as ui_app
 from src.ui import auth_view, busy_overlay, cookie_bridge, formatters, state, styles
-from src.ui.views import history_view, queue_view, settings_view
+from src.ui.views import history_view, queue_view, settings_view, test_mode_view
 from src.worker.cli_worker import build_arg_parser
 from streamlit.testing.v1 import AppTest
 
@@ -99,6 +99,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert "ytbot-upload-locking" in styles._APP_CSS
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
+    assert callable(test_mode_view.render_test_mode_view)
     assert callable(settings_view.render_settings_view)
 
 
@@ -323,10 +324,119 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert any("UI Clip Title 12" in md.value for md in app.markdown)
     assert not any("UI Clip Title 1<" in md.value or ">UI Clip Title 2<" in md.value for md in app.markdown)
 
+    app.query_params["view"] = "test"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("KI-Testmodus" in s.value for s in app.subheader)
+
     app.query_params["view"] = "settings"
     app.run(timeout=15)
     assert not app.exception
     assert any("Google-Konten" in s.value for s in app.subheader)
     assert any("Test-E-Mail" in b.label for b in app.button)
     assert any(sb.label == "Upload-Uhrzeit" for sb in app.selectbox)
+    ui_app._get_shared_repository.clear()
+
+
+def test_settings_view_ai_brain_policy_and_toggle_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_brain import AppBrainPolicy, BrainTier
+
+    db_path = tmp_path / "ai_brain_ui.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc = GoogleAccountRecord(
+            account_id="acc_brain_ui",
+            email="brain@example.com",
+            display_name="Brain User",
+            youtube_channel_id="ch_brain",
+            youtube_channel_title="Brain Channel",
+            encrypted_refresh_token="enc_1",
+        )
+        repo.upsert_google_account(acc, set_active=True)
+    finally:
+        repo.close()
+
+    stored_policy = AppBrainPolicy(
+        llm_tier=BrainTier.STANDARD,
+        search_tier=BrainTier.FAST,
+        allow_paid=False,
+        maps_mode="auto",
+    )
+    saved_policies: list[AppBrainPolicy] = []
+
+    class _FakeSettingsBrain:
+        backend_name = "Turso"
+
+        def __enter__(self) -> _FakeSettingsBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_app_policy(self) -> AppBrainPolicy:
+            return stored_policy
+
+        def set_app_policy(self, policy: AppBrainPolicy) -> AppBrainPolicy:
+            nonlocal stored_policy
+            stored_policy = policy
+            saved_policies.append(policy)
+            return policy
+
+    monkeypatch.setattr("src.ui.views.settings_view.is_ai_brain_configured", lambda: True)
+    monkeypatch.setattr("src.ui.views.settings_view.ai_brain.connect", lambda **kw: _FakeSettingsBrain())
+
+    def _run_settings() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_settings)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_brain_ui"
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("AI-Brain" in s.value for s in app.subheader)
+    assert any("Connected" in c.value and "Turso" in c.value for c in app.caption)
+
+    # Im Fallback-Modus ausgeklappt -> Gemini Modell hat '(Fallback)' im Label
+    assert any(sb.label == "Gemini Modell (Fallback)" for sb in app.selectbox)
+    assert any(sb.label == "LLM-Tier" for sb in app.selectbox)
+    assert any(sb.label == "Budget" for sb in app.selectbox)
+
+    use_brain_cb = next(cb for cb in app.checkbox if cb.label == "AI-Brain verwenden")
+    assert use_brain_cb.value is True
+    use_brain_cb.set_value(False)
+
+    tier_sb = next(sb for sb in app.selectbox if sb.label == "LLM-Tier")
+    tier_sb.set_value(BrainTier.DEEP)
+    budget_sb = next(sb for sb in app.selectbox if sb.label == "Budget")
+    budget_sb.set_value(True)
+
+    save_brain_btn = next(b for b in app.button if "AI-Brain speichern" in b.label)
+    save_brain_btn.click()
+    app.run(timeout=15)
+    assert not app.exception
+
+    assert len(saved_policies) == 1
+    assert saved_policies[0].llm_tier == BrainTier.DEEP
+    assert saved_policies[0].search_tier == BrainTier.FAST
+    assert saved_policies[0].allow_paid is True
+    assert saved_policies[0].maps_mode == "auto"
+
+    check_repo = create_repository(base)
+    try:
+        reloaded = check_repo.load_runtime_settings(base, account_id="acc_brain_ui")
+        assert reloaded.use_ai_brain is False
+    finally:
+        check_repo.close()
     ui_app._get_shared_repository.clear()

@@ -154,6 +154,7 @@ def test_runtime_settings_stored_and_loaded_from_db(
     try:
         repo.save_runtime_settings(
             {
+                "use_ai_brain": "false",
                 "gemini_model": "gemini-4-argon",
                 "drive_staging_folder_name": "my-custom-staging",
                 "email_provider": "smtp",
@@ -165,6 +166,7 @@ def test_runtime_settings_stored_and_loaded_from_db(
             }
         )
         loaded = repo.load_runtime_settings(base)
+        assert loaded.use_ai_brain is False
         assert loaded.gemini_model == "gemini-4-argon"
         assert loaded.drive_staging_folder_name == "my-custom-staging"
         assert loaded.email_provider == "smtp"
@@ -173,6 +175,22 @@ def test_runtime_settings_stored_and_loaded_from_db(
         assert loaded.notify_on_upload is False
         assert loaded.streamlit_app_url == "https://ytbot.streamlit.app"
         assert loaded.allowed_google_emails == ("one@example.com", "two@example.com")
+
+        rendered_repr = repr(
+            load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+        )
+        assert "secret" not in rendered_repr
+        from dataclasses import replace
+
+        secret_settings = replace(
+            loaded,
+            gemini_api_key="my-gemini-secret-xyz",
+            turso_key="my-turso-secret-abc",
+            google_client_secret="my-client-secret-123",
+        )
+        assert "my-gemini-secret-xyz" not in repr(secret_settings)
+        assert "my-turso-secret-abc" not in repr(secret_settings)
+        assert "my-client-secret-123" not in repr(secret_settings)
     finally:
         repo.close()
 

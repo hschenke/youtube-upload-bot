@@ -23,6 +23,7 @@ from src.ui.styles import inject_global_styles
 from src.ui.views.history_view import render_history_view
 from src.ui.views.queue_view import render_queue_view
 from src.ui.views.settings_view import render_settings_view
+from src.ui.views.test_mode_view import render_test_mode_view
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
@@ -33,7 +34,7 @@ _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
 _LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
 
-_NAV_PAGES = ("🎬 Queue", "📺 Historie", "⚙️ Settings")
+_NAV_PAGES = ("🎬 Queue", "📺 Historie", "🧪 Testmodus", "⚙️ Settings")
 
 
 @st.cache_resource
@@ -117,6 +118,8 @@ def _resolve_initial_nav_page() -> None:
     target_view = next_view or query_view
     if target_view == "history":
         st.session_state[_NAV_STATE_KEY] = "📺 Historie"
+    elif target_view == "test":
+        st.session_state[_NAV_STATE_KEY] = "🧪 Testmodus"
     elif target_view == "settings":
         st.session_state[_NAV_STATE_KEY] = "⚙️ Settings"
     elif _NAV_STATE_KEY not in st.session_state or st.session_state[_NAV_STATE_KEY] not in _NAV_PAGES:
@@ -174,6 +177,7 @@ def _render_top_shell(
         repository.set_active_google_account(selected_account_id)
         st.session_state.pop("ytbot_queue_picker_session", None)
         st.session_state.pop("ytbot_queue_confirm_clear_all", None)
+        st.session_state.pop("ytbot_test_mode_state", None)
         invalidate_app_cache()
         st.rerun()
 
@@ -246,5 +250,7 @@ def run_streamlit_app() -> None:
             current_account,
             tz_name=account_settings.schedule_timezone,
         )
+    elif selected_page == "🧪 Testmodus":
+        render_test_mode_view(account_settings, repository, current_account)
     else:
         render_settings_view(account_settings, repository, current_account, accounts)

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import pytest
 import requests
 from src.ai.metadata_generator import (
+    AIBrainVideoMetadataGenerator,
+    BrainError,
     GeminiVideoMetadataGenerator,
     TemplateVideoMetadataGenerator,
     compose_final_metadata,
@@ -340,3 +342,287 @@ def test_email_notifications_resend_mock(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "Resend HTTP 403" in detail
     assert "your own email address" in detail
     assert "re_test_key" not in detail
+
+
+def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    video_file = tmp_path / "short_clip.mp4"
+    video_file.write_bytes(b"fake-short-mp4")
+
+    connect_calls: list[dict[str, object]] = []
+    analyze_calls: list[dict[str, object]] = []
+
+    class _FakeBrain:
+        def __enter__(self) -> _FakeBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def analyze_video_structured(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            *,
+            mime_type: str = "video/mp4",
+            tier: str = "fast",
+            system_instruction: str = "",
+        ) -> tuple[GeneratedVideoMetadata, str]:
+            analyze_calls.append(
+                {
+                    "video_path": video_path,
+                    "prompt": prompt,
+                    "schema_cls": schema_cls,
+                    "mime_type": mime_type,
+                    "tier": tier,
+                    "system_instruction": system_instruction,
+                }
+            )
+            return (
+                GeneratedVideoMetadata(
+                    title="Waves at Sunset Beach",
+                    description="Golden hour waves rolling along the shore.",
+                    hashtags=["#Sunset", "#Beach"],
+                    tags=["sunset", "beach"],
+                ),
+                "gemini-3.8-flash",
+            )
+
+    def _fake_connect(*, caller: str = "", **kwargs: object) -> _FakeBrain:
+        connect_calls.append({"caller": caller, **kwargs})
+        return _FakeBrain()
+
+    monkeypatch.setattr("src.ai.metadata_generator.ai_brain.connect", _fake_connect)
+
+    gen = AIBrainVideoMetadataGenerator()
+    profile = UploadProfile(
+        name="shorts",
+        display_name="YouTube Shorts",
+        orientation=VideoOrientation.PORTRAIT,
+        required_hashtags=("#Shorts",),
+        description_footer="Subscribe!",
+    )
+    video = VideoQueueItem(
+        id="v_brain_1",
+        drive_file_id="drv_brain_1",
+        filename="IMG_5001.MOV",
+        mime_type="video/quicktime",
+        location_name="Sylt",
+    )
+
+    meta = gen.generate(video_file, video, profile)
+    assert connect_calls == [{"caller": "YouTube-Upload-Bot"}]
+    assert len(analyze_calls) == 1
+    assert analyze_calls[0]["video_path"] == video_file
+    assert analyze_calls[0]["tier"] == "auto"
+    assert analyze_calls[0]["mime_type"] == "video/quicktime"
+    assert analyze_calls[0]["schema_cls"] is GeneratedVideoMetadata
+    assert "Sylt" in str(analyze_calls[0]["prompt"])
+    assert "YouTube metadata expert" in str(analyze_calls[0]["system_instruction"])
+    assert gen.last_model_used == "gemini-3.8-flash"
+    assert "#Shorts" in meta.hashtags
+    assert "#Sunset" in meta.hashtags
+    assert "Subscribe!" in meta.description
+
+
+def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from src.worker.pipeline import UploadPipelineService
+
+    video_file = tmp_path / "fallback_clip.mp4"
+    video_file.write_bytes(b"fake-video")
+    profile = UploadProfile(
+        name="shorts",
+        display_name="Shorts",
+        orientation=VideoOrientation.PORTRAIT,
+        required_hashtags=("#Shorts",),
+    )
+    video = VideoQueueItem(
+        id="v_fb_1",
+        drive_file_id="drv_fb_1",
+        filename="holiday_clip.mp4",
+        location_name="Hamburg",
+    )
+
+    # 1. AI-Brain wirft BrainError -> Fallback auf Gemini Direkt (ohne Secret im Log)
+    monkeypatch.setattr("src.worker.pipeline.is_ai_brain_configured", lambda: True)
+
+    class _FailingBrain:
+        def __enter__(self) -> _FailingBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def analyze_video_structured(self, *args: object, **kwargs: object) -> object:
+            raise BrainError("Turso token expired")
+
+    monkeypatch.setattr("src.ai.metadata_generator.ai_brain.connect", lambda **kw: _FailingBrain())
+
+    gemini_calls = 0
+
+    def _fake_gemini_generate(
+        self: GeminiVideoMetadataGenerator,
+        vp: Path,
+        vid: VideoQueueItem,
+        prof: UploadProfile,
+    ) -> GeneratedVideoMetadata:
+        nonlocal gemini_calls
+        gemini_calls += 1
+        self.last_model_used = "gemini-3.8-flash"
+        return GeneratedVideoMetadata(
+            title="Gemini Direct Fallback Title",
+            description="Generated by direct Gemini.",
+            hashtags=["#Shorts", "#Hamburg"],
+            tags=["shorts"],
+        )
+
+    monkeypatch.setattr(GeminiVideoMetadataGenerator, "generate", _fake_gemini_generate)
+
+    settings = AppSettings(gemini_api_key="super-secret-gemini-key", use_ai_brain=True)
+    chain_gen = UploadPipelineService._build_metadata_generator(settings)
+
+    with caplog.at_level("WARNING"):
+        res_gemini = chain_gen.generate(video_file, video, profile)
+
+    assert gemini_calls == 1
+    assert res_gemini.title == "Gemini Direct Fallback Title"
+    assert "super-secret-gemini-key" not in caplog.text
+    assert "AI-Brain fehlgeschlagen" in caplog.text
+
+    # 2. Gemini Direkt schlägt ebenfalls fehl -> deterministischer Template-Fallback
+    def _failing_gemini(
+        self: GeminiVideoMetadataGenerator,
+        vp: Path,
+        vid: VideoQueueItem,
+        prof: UploadProfile,
+    ) -> GeneratedVideoMetadata:
+        raise RuntimeError("Gemini quota exhausted")
+
+    monkeypatch.setattr(GeminiVideoMetadataGenerator, "generate", _failing_gemini)
+    res_template = chain_gen.generate(video_file, video, profile)
+    assert "Hamburg" in res_template.title
+    assert "#Shorts" in res_template.hashtags
+
+    # 3. Bei use_ai_brain=False wird ai_brain.connect gar nicht erst aufgerufen
+    def _must_not_connect(**kwargs: object) -> object:
+        raise AssertionError("ai_brain.connect darf bei use_ai_brain=False nicht gerufen werden")
+
+    monkeypatch.setattr("src.ai.metadata_generator.ai_brain.connect", _must_not_connect)
+    monkeypatch.setattr(GeminiVideoMetadataGenerator, "generate", _fake_gemini_generate)
+    disabled_settings = AppSettings(gemini_api_key="super-secret-gemini-key", use_ai_brain=False)
+    disabled_chain = UploadPipelineService._build_metadata_generator(disabled_settings)
+    res_direct = disabled_chain.generate(video_file, video, profile)
+    assert res_direct.title == "Gemini Direct Fallback Title"
+    assert gemini_calls == 2
+
+
+def test_mode_ai_comparison_and_unlisted_short_upload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.domain.models import MediaProbeResult
+    from src.worker.test_mode import (
+        TestAIEngine,
+        build_test_video_context,
+        run_single_ai_test,
+        upload_test_short_unlisted,
+    )
+
+    video_file = tmp_path / "test_short.mp4"
+    video_file.write_bytes(b"short-bytes")
+
+    probe = MediaProbeResult(
+        raw_width=1920,
+        raw_height=1080,
+        display_width=1080,
+        display_height=1920,
+        rotation_degrees=90,
+        duration_seconds=25.0,
+        fps=30.0,
+    )
+    video, profile, is_short = build_test_video_context(
+        filename="test_short.mp4",
+        mime_type="video/mp4",
+        size_bytes=video_file.stat().st_size,
+        probe_res=probe,
+        location_name="Berlin",
+    )
+    assert is_short is True
+    assert profile.privacy_status == PrivacyStatus.UNLISTED
+
+    class _BrainGen:
+        last_model_used = "gemini-3.8-flash"
+
+        def generate(self, vp: Path, vid: VideoQueueItem, prof: UploadProfile) -> GeneratedVideoMetadata:
+            return GeneratedVideoMetadata(
+                title="AI-Brain Short Title",
+                description="Brain description",
+                hashtags=["#Shorts", "#Berlin"],
+                tags=["shorts"],
+            )
+
+    class _FailingGeminiGen:
+        def generate(self, vp: Path, vid: VideoQueueItem, prof: UploadProfile) -> GeneratedVideoMetadata:
+            raise RuntimeError("Direct key broken")
+
+    monkeypatch.setattr("src.worker.test_mode.is_ai_brain_configured", lambda: True)
+    settings = AppSettings(gemini_api_key="fake-gem-key")
+
+    res_brain = run_single_ai_test(
+        video_file,
+        video,
+        profile,
+        engine=TestAIEngine.AI_BRAIN,
+        settings=settings,
+        ai_brain_generator=_BrainGen(),
+    )
+    assert res_brain.ok is True
+    assert res_brain.model_used == "gemini-3.8-flash"
+    assert res_brain.metadata is not None
+    assert res_brain.metadata.title == "AI-Brain Short Title"
+
+    # Im Testmodus gibt es keinen stillen Cross-Fallback auf die andere KI
+    res_gem_fail = run_single_ai_test(
+        video_file,
+        video,
+        profile,
+        engine=TestAIEngine.GEMINI_DIRECT,
+        settings=settings,
+        gemini_generator=_FailingGeminiGen(),
+    )
+    assert res_gem_fail.ok is False
+    assert "Direct key broken" in res_gem_fail.error
+
+    captured: dict[str, object] = {}
+
+    class _FakeInsertReq:
+        def next_chunk(self) -> tuple[object, dict]:
+            return None, {"id": "yt_unlisted_99"}
+
+    class _FakeVideosResource:
+        def insert(self, part: str, body: dict, media_body: object) -> _FakeInsertReq:
+            captured.update(body)
+            return _FakeInsertReq()
+
+    yt_client = YouTubeUploaderClient(
+        _FakeCreds(),  # type: ignore[arg-type]
+        service=SimpleNamespace(videos=lambda: _FakeVideosResource()),
+    )
+    upload_res = upload_test_short_unlisted(
+        video_file,
+        metadata=res_brain.metadata,
+        profile=profile,
+        is_short=is_short,
+        youtube_client=yt_client,
+    )
+    assert upload_res.video_id == "yt_unlisted_99"
+    assert upload_res.privacy_status == PrivacyStatus.UNLISTED
+    assert upload_res.youtube_url == "https://youtube.com/shorts/yt_unlisted_99"
+    assert captured["status"]["privacyStatus"] == "unlisted"  # type: ignore[index]

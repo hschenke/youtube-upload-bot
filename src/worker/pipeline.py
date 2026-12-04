@@ -10,10 +10,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.ai.metadata_generator import (
+    AIBrainVideoMetadataGenerator,
+    FallbackVideoMetadataGenerator,
     GeminiVideoMetadataGenerator,
     TemplateVideoMetadataGenerator,
     VideoMetadataGenerator,
     compose_final_metadata,
+    is_ai_brain_configured,
 )
 from src.config.constants import DEFAULT_SHORTS_MAX_DURATION
 from src.config.settings import AppSettings
@@ -228,9 +231,13 @@ class UploadPipelineService:
 
     @staticmethod
     def _build_metadata_generator(settings: AppSettings) -> VideoMetadataGenerator:
+        chain: list[tuple[str, VideoMetadataGenerator]] = []
+        if settings.use_ai_brain and is_ai_brain_configured():
+            chain.append(("AI-Brain", AIBrainVideoMetadataGenerator()))
         if settings.has_gemini_configured:
-            return GeminiVideoMetadataGenerator(settings)
-        return TemplateVideoMetadataGenerator()
+            chain.append(("Gemini Direkt", GeminiVideoMetadataGenerator(settings)))
+        chain.append(("Template", TemplateVideoMetadataGenerator()))
+        return FallbackVideoMetadataGenerator(chain)
 
     def import_from_picker_session(self, session_id: str) -> ImportSummary:
         """Streamt gewählte Picker-Videos per Temp-Datei nach Drive und persistiert Metadaten."""

@@ -73,6 +73,9 @@ YOUTUBE_MAX_TAG_CHARS = 500
 YOUTUBE_DEFAULT_CATEGORY_ID = "22"
 YOUTUBE_UPLOAD_MAX_RETRIES = 3
 
+# --- AI-Brain Framework ---
+AI_BRAIN_CALLER_NAME = "YouTube-Upload-Bot"
+
 # --- Gemini API (aktuelle Modelle; keine Legacy-Modelle!) ---
 CANDIDATE_MODELS: tuple[str, ...] = (
     "gemini-3.8-flash",

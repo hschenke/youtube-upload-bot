@@ -138,30 +138,31 @@ class AppSettings:
     """Unveränderliche Laufzeitkonfiguration für Worker und Streamlit-Dashboard."""
 
     google_client_id: str = ""
-    google_client_secret: str = ""
-    google_refresh_token: str = ""
-    oauth_encryption_key: str = ""
+    google_client_secret: str = field(default="", repr=False)
+    google_refresh_token: str = field(default="", repr=False)
+    oauth_encryption_key: str = field(default="", repr=False)
     drive_staging_folder_id: str = ""
     drive_staging_folder_name: str = DEFAULT_STAGING_FOLDER_NAME
-    gemini_api_key: str = ""
+    use_ai_brain: bool = True
+    gemini_api_key: str = field(default="", repr=False)
     gemini_model: str = DEFAULT_GEMINI_MODEL
     allowed_models: tuple[str, ...] = CANDIDATE_MODELS
     turso_url: str = ""
-    turso_key: str = ""
+    turso_key: str = field(default="", repr=False)
     local_db_path: str = DEFAULT_LOCAL_DB_PATH
     allowed_google_emails: tuple[str, ...] = ()
     email_provider: str = "resend"
-    resend_api_key: str = ""
+    resend_api_key: str = field(default="", repr=False)
     email_to: str = ""
     email_from: str = "YouTube Upload Bot <onboarding@resend.dev>"
     smtp_host: str = ""
     smtp_port: int = DEFAULT_SMTP_PORT
     smtp_user: str = ""
-    smtp_pass: str = ""
+    smtp_pass: str = field(default="", repr=False)
     notify_on_upload: bool = True
     notify_on_error: bool = True
     notify_on_empty_queue: bool = True
-    github_token: str = ""
+    github_token: str = field(default="", repr=False)
     github_repo: str = ""
     github_branch: str = "main"
     github_workflow_file: str = "upload_videos.yaml"
@@ -243,6 +244,10 @@ def load_app_settings(
         oauth_encryption_key=_get_config_value("OAUTH_ENCRYPTION_KEY", secrets_map),
         drive_staging_folder_id=_get_config_value("GOOGLE_DRIVE_STAGING_FOLDER_ID", secrets_map),
         drive_staging_folder_name=folder_name,
+        use_ai_brain=_parse_bool(
+            _get_config_value("USE_AI_BRAIN", secrets_map) or yaml_data.get("use_ai_brain"),
+            True,
+        ),
         gemini_api_key=_get_config_value("GEMINI_API_KEY", secrets_map),
         gemini_model=gemini_model,
         allowed_models=allowed_models,
