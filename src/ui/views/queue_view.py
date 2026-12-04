@@ -63,6 +63,7 @@ _SOURCE_OPTIONS = (_SOURCE_GOOGLE_PHOTOS, _SOURCE_LOCAL)
 _QUEUE_FLASH_KEY = "ytbot_queue_flash"
 _PC_UPLOADER_NONCE_KEY = "ytbot_pc_uploader_nonce"
 _CLEAR_ALL_CONFIRM_KEY = "ytbot_queue_confirm_clear_all"
+_LOCAL_BATCH_WARN_BYTES = 500 * 1024 * 1024
 
 
 def _set_flash(level: str, message: str) -> None:
@@ -344,8 +345,23 @@ def _render_pc_uploader(
         accept_multiple_files=True,
         key=f"ytbot_pc_files_{current_account.account_id}_{nonce}",
     )
+    st.caption(
+        "💡 Max. 500 MB pro Video. Für sehr große Batches (> 500 MB gesamt) Videos besser "
+        "direkt in Google Drive (`youtube-upload-bot-staging`) hochladen und **🔄 Drive syncen** nutzen. "
+        "Während des Uploads Tab/Konto bitte nicht wechseln."
+    )
     if not uploaded_files:
         return
+
+    total_bytes = sum(int(getattr(f, "size", 0) or 0) for f in uploaded_files)
+    st.caption(
+        f"📦 Ausgewählt: **{len(uploaded_files)} Video(s)** • **{format_bytes(total_bytes)}** gesamt"
+    )
+    if total_bytes > _LOCAL_BATCH_WARN_BYTES:
+        st.warning(
+            f"⚠️ Großer Batch ({format_bytes(total_bytes)}): Auf Streamlit Cloud können sehr große "
+            "Multi-Uploads das Container-RAM-Limit erreichen."
+        )
 
     submit_clicked = st.button(
         f"⬆️ {len(uploaded_files)} Video(s) in Queue legen",
@@ -369,51 +385,81 @@ def _render_pc_uploader(
                 folder_name=settings.drive_staging_folder_name,
             )
             folder_id = drive.ensure_staging_folder()
-            bar = st.progress(0.0, text="Übertrage Videos nach Drive...")
             total = len(uploaded_files)
+            progress_total = max(1, total_bytes)
+            done_bytes = 0
+            bar = st.progress(
+                0.0,
+                text=f"Starte Upload von {total} Video(s) ({format_bytes(total_bytes)})...",
+            )
             imported = 0
             skipped = 0
 
             for idx, file_obj in enumerate(uploaded_files, start=1):
                 safe_name = sanitize_filename(file_obj.name)
-                bar.progress((idx - 1) / max(1, total), text=f"Übertrage {idx}/{total}: {safe_name}")
-                with tempfile.TemporaryDirectory(prefix="ytbot_pc_up_") as tmp_dir:
-                    target = get_safe_filepath(Path(tmp_dir), safe_name)
-                    file_obj.seek(0)
-                    with target.open("wb") as handle:
-                        shutil.copyfileobj(file_obj, handle, length=1024 * 1024)
-                    sha256_hex = compute_file_sha256(target)
-                    if repository.is_already_uploaded(
-                        content_sha256=sha256_hex,
-                        account_id=current_account.account_id,
-                    ):
-                        skipped += 1
-                        continue
-                    try:
-                        probe_res = probe_video_file(target)
-                    except BotError:
-                        probe_res = None
-                    thumb_b64 = extract_video_thumbnail_b64(target)
-                    location_name = resolve_probe_location_name(probe_res)
-                    drive_file = drive.upload_video_file(
-                        target,
-                        filename=safe_name,
-                        mime_type=file_obj.type or "video/mp4",
-                        folder_id=folder_id,
-                        original_created_at=probe_res.creation_time if probe_res else None,
+                file_size = int(getattr(file_obj, "size", 0) or 0)
+                bar.progress(
+                    min(0.99, done_bytes / progress_total),
+                    text=(
+                        f"Analysiere {idx}/{total} "
+                        f"({format_bytes(done_bytes)} / {format_bytes(total_bytes)}): {safe_name}"
+                    ),
+                )
+                try:
+                    with tempfile.TemporaryDirectory(prefix="ytbot_pc_up_") as tmp_dir:
+                        target = get_safe_filepath(Path(tmp_dir), safe_name)
+                        file_obj.seek(0)
+                        with target.open("wb") as handle:
+                            shutil.copyfileobj(file_obj, handle, length=1024 * 1024)
+                        sha256_hex = compute_file_sha256(target)
+                        if repository.is_already_uploaded(
+                            content_sha256=sha256_hex,
+                            account_id=current_account.account_id,
+                        ):
+                            skipped += 1
+                            continue
+                        try:
+                            probe_res = probe_video_file(target)
+                        except BotError:
+                            probe_res = None
+                        thumb_b64 = extract_video_thumbnail_b64(target)
+                        location_name = resolve_probe_location_name(probe_res)
+                        bar.progress(
+                            min(0.99, (done_bytes + file_size * 0.25) / progress_total),
+                            text=(
+                                f"Lade nach Drive {idx}/{total} "
+                                f"({format_bytes(done_bytes)} / {format_bytes(total_bytes)}): {safe_name}"
+                            ),
+                        )
+                        drive_file = drive.upload_video_file(
+                            target,
+                            filename=safe_name,
+                            mime_type=file_obj.type or "video/mp4",
+                            folder_id=folder_id,
+                            original_created_at=probe_res.creation_time if probe_res else None,
+                        )
+                        repository.upsert_staged_video(
+                            drive_file,
+                            account_id=current_account.account_id,
+                            width=probe_res.display_width if probe_res else None,
+                            height=probe_res.display_height if probe_res else None,
+                            duration_seconds=probe_res.duration_seconds if probe_res else None,
+                            fps=probe_res.fps if probe_res else None,
+                            content_sha256=sha256_hex,
+                            thumbnail_b64=thumb_b64 or drive.download_thumbnail_b64(drive_file.thumbnail_link),
+                            location_name=location_name,
+                        )
+                        imported += 1
+                finally:
+                    file_obj.close()
+                    done_bytes += file_size
+                    bar.progress(
+                        min(1.0, done_bytes / progress_total),
+                        text=(
+                            f"Verarbeitet {idx}/{total} "
+                            f"({format_bytes(done_bytes)} / {format_bytes(total_bytes)})"
+                        ),
                     )
-                    repository.upsert_staged_video(
-                        drive_file,
-                        account_id=current_account.account_id,
-                        width=probe_res.display_width if probe_res else None,
-                        height=probe_res.display_height if probe_res else None,
-                        duration_seconds=probe_res.duration_seconds if probe_res else None,
-                        fps=probe_res.fps if probe_res else None,
-                        content_sha256=sha256_hex,
-                        thumbnail_b64=thumb_b64 or drive.download_thumbnail_b64(drive_file.thumbnail_link),
-                        location_name=location_name,
-                    )
-                    imported += 1
 
             bar.progress(1.0, text="Fertig!")
             st.session_state[_PC_UPLOADER_NONCE_KEY] = nonce + 1
@@ -441,7 +487,6 @@ def _render_add_videos_card(
         source = st.segmented_control(
             "Video-Quelle",
             options=list(_SOURCE_OPTIONS),
-            default=_SOURCE_GOOGLE_PHOTOS,
             selection_mode="single",
             required=True,
             key=_QUEUE_SOURCE_KEY,
