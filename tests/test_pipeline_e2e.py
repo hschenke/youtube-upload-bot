@@ -274,5 +274,29 @@ def test_full_pipeline_chronological_auto_shorts_and_unrestricted_landscape(
         assert service.delete_queued_video(extra.id) is True
         assert "drv_del_1" in drive.trashed
         assert repo.get_video_by_id(extra.id) is None
+
+        # 7. clear_queued_videos entfernt nur wartende Videos und lässt hochgeladene unberührt
+        q1 = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_clear_1",
+                filename="clear_1.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+            )
+        )
+        q2 = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_clear_2",
+                filename="clear_2.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+            )
+        )
+        assert service.clear_queued_videos() == 2
+        assert "drv_clear_1" in drive.trashed
+        assert "drv_clear_2" in drive.trashed
+        assert repo.get_video_by_id(q1.id) is None
+        assert repo.get_video_by_id(q2.id) is None
+        assert repo.count_videos(VideoQueueStatus.UPLOADED) == 2
     finally:
         repo.close()

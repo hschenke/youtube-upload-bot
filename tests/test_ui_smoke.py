@@ -16,7 +16,7 @@ from src.security import web_session
 from src.security.crypto import generate_encryption_key
 from src.storage.repository import create_repository
 from src.ui import app as ui_app
-from src.ui import auth_view, cookie_bridge, formatters, state, styles
+from src.ui import auth_view, busy_overlay, cookie_bridge, formatters, state, styles
 from src.ui.views import history_view, queue_view, settings_view
 from src.worker.cli_worker import build_arg_parser
 from streamlit.testing.v1 import AppTest
@@ -59,6 +59,8 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(state.ensure_app_cache_version)
     assert callable(state.get_cached_google_accounts)
     assert callable(styles.inject_global_styles)
+    assert callable(busy_overlay.sync_busy_overlay)
+    assert "ytbot-busy-overlay" in styles._APP_CSS
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
     assert callable(settings_view.render_settings_view)
@@ -238,12 +240,37 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
     assert any("#1 - next" in md.value for md in app.markdown)
+    assert queue_view._SOURCE_LOCAL == "📁 Lokal"
+    assert not any("Vom Rechner" in md.value for md in app.markdown)
+    assert not any("Vom Rechner" in b.label for b in app.button)
+    assert not any("Vom Rechner" in c.value for c in app.caption)
     skip_buttons = [b for b in app.button if "Tag überspringen" in b.label]
     assert len(skip_buttons) == 1
     skip_buttons[0].click()
     app.run(timeout=15)
     assert not app.exception
     assert any(b.label.startswith("✖️ ") for b in app.button)
+
+    def _fake_clear_queued(self: queue_view.UploadPipelineService) -> int:
+        repo_inst = self._repo
+        acct_id = self._account_id
+        items = repo_inst.list_queued_chronological(limit=1000, account_id=acct_id)
+        return sum(1 for item in items if repo_inst.delete_video(item.id))
+
+    monkeypatch.setattr(queue_view.UploadPipelineService, "clear_queued_videos", _fake_clear_queued)
+    clear_all_buttons = [b for b in app.button if "Alle entfernen" in b.label]
+    assert len(clear_all_buttons) == 1
+    clear_all_buttons[0].click()
+    app.run(timeout=15)
+    assert not app.exception
+
+    confirm_buttons = [b for b in app.button if "Ja, alle entfernen" in b.label]
+    assert len(confirm_buttons) == 1
+    confirm_buttons[0].click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Warteschlange (0)" in s.value for s in app.subheader)
+    assert not any(b.label.startswith("✖️ ") for b in app.button)
 
     app.query_params["view"] = "history"
     app.run(timeout=15)

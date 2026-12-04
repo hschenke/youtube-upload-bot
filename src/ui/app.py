@@ -172,6 +172,7 @@ def _render_top_shell(
             repository.update_web_session_account(session_id, selected_account_id)
         repository.set_active_google_account(selected_account_id)
         st.session_state.pop("ytbot_queue_picker_session", None)
+        st.session_state.pop("ytbot_queue_confirm_clear_all", None)
         invalidate_app_cache()
         st.rerun()
 

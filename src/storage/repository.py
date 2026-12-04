@@ -1031,6 +1031,10 @@ class SqlBotRepository:
             account_id, iso_date, add=False, min_keep_date=min_keep_date
         )
 
+    def clear_skipped_upload_dates(self, account_id: str) -> None:
+        """Entfernt alle übersprungenen Upload-Tage für das angegebene Konto."""
+        self.set_account_setting((account_id or "").strip(), "skipped_upload_dates", "")
+
     def save_runtime_settings(
         self,
         updates: Mapping[str, str],

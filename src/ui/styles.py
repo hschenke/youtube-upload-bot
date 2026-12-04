@@ -130,6 +130,51 @@ _APP_CSS = """
         border-top: 1px solid rgba(255, 255, 255, 0.08);
         margin: 4px 0;
     }
+    #ytbot-busy-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 999999;
+        background: rgba(15, 23, 42, 0.55);
+        backdrop-filter: blur(2px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: all;
+        opacity: 1;
+        transition: opacity 150ms ease;
+    }
+    #ytbot-busy-overlay.ytbot-busy-hiding {
+        opacity: 0;
+        pointer-events: none;
+    }
+    .ytbot-busy-card {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.85rem 1.25rem;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    }
+    .ytbot-busy-spinner {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: 2.5px solid rgba(148, 163, 184, 0.35);
+        border-top-color: #F8FAFC;
+        animation: ytbot-spin 0.75s linear infinite;
+    }
+    .ytbot-busy-text {
+        font-size: 0.92rem;
+        font-weight: 600;
+        color: #F8FAFC;
+    }
+    @keyframes ytbot-spin {
+        to {
+            transform: rotate(360deg);
+        }
+    }
     @media (max-width: 768px) {
         .block-container {
             padding-top: 3.5rem !important;

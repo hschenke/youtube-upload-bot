@@ -328,6 +328,20 @@ class UploadPipelineService:
             self._trash_drive_copy_safely(video.drive_file_id)
         return self._repo.delete_video(video.id)
 
+    def clear_queued_videos(self) -> int:
+        """Entfernt alle wartenden Queue-Videos des Kontos inkl. Drive-Staging-Kopien."""
+        queued = self._repo.list_queued_chronological(
+            limit=1000,
+            account_id=self._account_id or None,
+        )
+        deleted_count = 0
+        for video in queued:
+            if video.drive_file_id and not video.drive_trashed:
+                self._trash_drive_copy_safely(video.drive_file_id)
+            if self._repo.delete_video(video.id):
+                deleted_count += 1
+        return deleted_count
+
     def sync_drive_queue(self) -> tuple[int, int]:
         """Synchronisiert alle Videos aus dem Drive-Staging-Ordner in die Queue-Tabelle."""
         staged_files = self._drive.list_staged_videos()

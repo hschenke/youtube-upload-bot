@@ -35,6 +35,7 @@ from src.security.sanitization import (
     validate_picker_open_url,
 )
 from src.storage.repository import SqlBotRepository
+from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.formatters import (
     decode_thumbnail_bytes,
     format_bytes,
@@ -55,8 +56,12 @@ from src.worker.schedule import (
 
 _PICKER_SESSION_KEY = "ytbot_queue_picker_session"
 _QUEUE_SOURCE_KEY = "ytbot_queue_import_source"
+_SOURCE_GOOGLE_PHOTOS = "📸 Google Fotos"
+_SOURCE_LOCAL = "📁 Lokal"
+_SOURCE_OPTIONS = (_SOURCE_GOOGLE_PHOTOS, _SOURCE_LOCAL)
 _QUEUE_FLASH_KEY = "ytbot_queue_flash"
 _PC_UPLOADER_NONCE_KEY = "ytbot_pc_uploader_nonce"
+_CLEAR_ALL_CONFIRM_KEY = "ytbot_queue_confirm_clear_all"
 
 
 def _set_flash(level: str, message: str) -> None:
@@ -333,7 +338,7 @@ def _render_pc_uploader(
 ) -> None:
     nonce = int(st.session_state.get(_PC_UPLOADER_NONCE_KEY) or 0)
     uploaded_files = st.file_uploader(
-        "Videos vom Rechner auswählen (MP4, MOV, M4V, WEBM)",
+        "Lokale Videos auswählen (MP4, MOV, M4V, WEBM)",
         type=["mp4", "mov", "m4v", "webm"],
         accept_multiple_files=True,
         key=f"ytbot_pc_files_{current_account.account_id}_{nonce}",
@@ -427,17 +432,20 @@ def _render_add_videos_card(
     with st.container(border=True):
         st.subheader("➕ Videos hinzufügen")
 
+        if st.session_state.get(_QUEUE_SOURCE_KEY) not in _SOURCE_OPTIONS:
+            st.session_state[_QUEUE_SOURCE_KEY] = _SOURCE_GOOGLE_PHOTOS
+
         source = st.segmented_control(
             "Video-Quelle",
-            options=["📸 Google Fotos", "💻 Vom Rechner"],
-            default="📸 Google Fotos",
+            options=list(_SOURCE_OPTIONS),
+            default=_SOURCE_GOOGLE_PHOTOS,
             selection_mode="single",
             required=True,
             key=_QUEUE_SOURCE_KEY,
             label_visibility="collapsed",
             width="stretch",
         )
-        if source == "📸 Google Fotos":
+        if source == _SOURCE_GOOGLE_PHOTOS:
             _render_google_photos_importer(settings, repository, current_account, accounts)
         else:
             _render_pc_uploader(settings, repository, current_account)
@@ -645,6 +653,76 @@ def _render_skipped_days_strip(
         st.rerun()
 
 
+def _render_clear_all_confirmation(
+    settings: AppSettings,
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    *,
+    queued_count: int,
+    skipped_days_count: int,
+) -> None:
+    if not st.session_state.get(_CLEAR_ALL_CONFIRM_KEY):
+        return
+
+    parts: list[str] = []
+    if queued_count > 0:
+        parts.append(f"**{queued_count} Video(s)** aus der Warteschlange")
+    if skipped_days_count > 0:
+        parts.append(f"**{skipped_days_count} übersprungene(n) Tag(e)**")
+    target_text = " sowie ".join(parts)
+    drive_hint = (
+        " Die Staging-Kopien in Google Drive werden dabei in den Papierkorb verschoben."
+        if queued_count > 0
+        else ""
+    )
+
+    with st.container(border=True):
+        st.warning(f"⚠️ Wirklich {target_text} entfernen?{drive_hint}")
+        col_confirm, col_cancel = st.columns(2, vertical_alignment="center")
+        confirm_clicked = col_confirm.button(
+            "✅ Ja, alle entfernen",
+            type="primary",
+            key="q_clear_all_confirm",
+            width="stretch",
+        )
+        cancel_clicked = col_cancel.button(
+            "✖️ Abbrechen",
+            key="q_clear_all_cancel",
+            width="stretch",
+        )
+        confirm_status = st.container()
+
+        if cancel_clicked:
+            st.session_state.pop(_CLEAR_ALL_CONFIRM_KEY, None)
+            st.rerun()
+        elif confirm_clicked:
+            with confirm_status, st.spinner("Entferne alle Videos und übersprungene Tage..."):
+                deleted_count = (
+                    UploadPipelineService(
+                        settings,
+                        repository,
+                        account_id=current_account.account_id,
+                    ).clear_queued_videos()
+                    if queued_count > 0
+                    else 0
+                )
+                if skipped_days_count > 0:
+                    repository.clear_skipped_upload_dates(current_account.account_id)
+                    invalidate_app_cache()
+
+            st.session_state.pop(_CLEAR_ALL_CONFIRM_KEY, None)
+            summary_parts: list[str] = []
+            if deleted_count > 0:
+                summary_parts.append(f"{deleted_count} Video(s) entfernt")
+            if skipped_days_count > 0:
+                summary_parts.append(f"{skipped_days_count} übersprungene(r) Tag(e) aufgehoben")
+            _set_flash(
+                "info",
+                " • ".join(summary_parts) if summary_parts else "Warteschlange geleert.",
+            )
+            st.rerun()
+
+
 def _render_queue_list_card(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -654,13 +732,29 @@ def _render_queue_list_card(
         limit=200,
         account_id=current_account.account_id,
     )
-    st.subheader(f"📋 Warteschlange ({len(queued)})")
-
     today_local = get_local_today_str(settings)
     active_skipped = parse_skipped_upload_dates(
         settings.skipped_upload_dates,
         min_date_iso=today_local,
     )
+
+    if queued or active_skipped:
+        col_title, col_clear = st.columns([3.2, 1.3], vertical_alignment="center")
+        col_title.subheader(f"📋 Warteschlange ({len(queued)})")
+        if col_clear.button("🗑️ Alle entfernen", key="q_clear_all_btn", width="stretch"):
+            st.session_state[_CLEAR_ALL_CONFIRM_KEY] = True
+            st.rerun()
+        _render_clear_all_confirmation(
+            settings,
+            repository,
+            current_account,
+            queued_count=len(queued),
+            skipped_days_count=len(active_skipped),
+        )
+    else:
+        st.session_state.pop(_CLEAR_ALL_CONFIRM_KEY, None)
+        st.subheader(f"📋 Warteschlange ({len(queued)})")
+
     _render_skipped_days_strip(
         repository,
         current_account.account_id,
@@ -774,3 +868,4 @@ def render_queue_view(
     _render_add_videos_card(settings, repository, current_account, accounts)
     _render_controls_card(settings, repository, current_account)
     _render_queue_list_card(settings, repository, current_account)
+    sync_busy_overlay()

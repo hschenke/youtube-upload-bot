@@ -289,5 +289,14 @@ def test_per_account_skipped_upload_dates_persistence_and_pruning(
         removed = repo.remove_skipped_upload_date("acct_a", "2026-12-05")
         assert removed == ()
         assert repo.load_runtime_settings(base, account_id="acct_a").skipped_upload_dates == ()
+
+        repo.add_skipped_upload_date("acct_a", "2026-12-06")
+        repo.add_skipped_upload_date("acct_a", "2026-12-07")
+        repo.add_skipped_upload_date("acct_b", "2026-12-08")
+        repo.clear_skipped_upload_dates("acct_a")
+        assert repo.load_runtime_settings(base, account_id="acct_a").skipped_upload_dates == ()
+        assert repo.load_runtime_settings(base, account_id="acct_b").skipped_upload_dates == (
+            "2026-12-08",
+        )
     finally:
         repo.close()
