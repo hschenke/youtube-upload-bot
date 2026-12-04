@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import streamlit as st
 
 from src.config.settings import AppSettings
@@ -9,6 +11,8 @@ from src.domain.models import GoogleAccountRecord
 from src.storage.repository import SqlBotRepository
 
 _RUNTIME_SETTINGS_CACHE_KEY = "ytbot_cached_runtime_settings_map"
+_RUNTIME_SETTINGS_TS_KEY = "ytbot_cached_runtime_settings_ts"
+_RUNTIME_SETTINGS_TTL_SECONDS = 30.0
 _ACCOUNTS_CACHE_KEY = "ytbot_cached_google_accounts"
 _ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_cached_active_account"
 _HAS_ACTIVE_ACCOUNT_CACHE_KEY = "ytbot_has_cached_active_account"
@@ -26,6 +30,7 @@ def invalidate_app_cache() -> None:
     """Leert den Session-Cache nach Einstellungs-, Profil- oder Kontowechseln."""
     for key in (
         _RUNTIME_SETTINGS_CACHE_KEY,
+        _RUNTIME_SETTINGS_TS_KEY,
         _ACCOUNTS_CACHE_KEY,
         _ACTIVE_ACCOUNT_CACHE_KEY,
         _HAS_ACTIVE_ACCOUNT_CACHE_KEY,
@@ -39,16 +44,30 @@ def get_cached_runtime_settings(
     *,
     account_id: str | None = None,
 ) -> AppSettings:
-    """Lädt kontospezifische DB-Laufzeiteinstellungen einmal pro Session."""
+    """Lädt kontospezifische DB-Laufzeiteinstellungen mit kurzem TTL-Cache."""
     cache_key = (account_id or "").strip() or "__global__"
+    now_mono = time.monotonic()
+    cached_ts = st.session_state.get(_RUNTIME_SETTINGS_TS_KEY)
     cache_map = st.session_state.get(_RUNTIME_SETTINGS_CACHE_KEY)
-    if isinstance(cache_map, dict) and isinstance(cache_map.get(cache_key), AppSettings):
+    if (
+        isinstance(cached_ts, (int, float))
+        and (now_mono - float(cached_ts)) < _RUNTIME_SETTINGS_TTL_SECONDS
+        and isinstance(cache_map, dict)
+        and isinstance(cache_map.get(cache_key), AppSettings)
+    ):
         return cache_map[cache_key]
 
     loaded = repository.load_runtime_settings(base_settings, account_id=account_id)
-    new_map = dict(cache_map) if isinstance(cache_map, dict) else {}
+    new_map = (
+        dict(cache_map)
+        if isinstance(cache_map, dict)
+        and isinstance(cached_ts, (int, float))
+        and (now_mono - float(cached_ts)) < _RUNTIME_SETTINGS_TTL_SECONDS
+        else {}
+    )
     new_map[cache_key] = loaded
     st.session_state[_RUNTIME_SETTINGS_CACHE_KEY] = new_map
+    st.session_state[_RUNTIME_SETTINGS_TS_KEY] = now_mono
     return loaded
 
 

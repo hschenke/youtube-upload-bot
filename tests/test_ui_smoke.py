@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from src.config.settings import load_app_settings
@@ -42,6 +44,39 @@ def test_ui_modules_and_formatters_smoke() -> None:
         == "Mi, 15.07.2026 - 16:35"
     )
     assert formatters.format_iso_date_with_weekday("2026-12-04") == "Fr, 04.12.2026"
+    berlin = ZoneInfo("Europe/Berlin")
+    assert (
+        formatters.format_scheduled_upload_label(
+            datetime(2026, 12, 4, 16, 0, tzinfo=berlin),
+            tz_name="Europe/Berlin",
+            now_utc=datetime(2026, 12, 4, 13, 45, tzinfo=UTC),
+        )
+        == "Heute - 16:00 (in 1 Std. 15 Min.)"
+    )
+    assert (
+        formatters.format_scheduled_upload_label(
+            datetime(2026, 12, 4, 16, 0, tzinfo=berlin),
+            tz_name="Europe/Berlin",
+            now_utc=datetime(2026, 12, 4, 14, 30, tzinfo=UTC),
+        )
+        == "Heute - 16:00 (in 30 Min.)"
+    )
+    assert (
+        formatters.format_scheduled_upload_label(
+            datetime(2026, 12, 4, 16, 0, tzinfo=berlin),
+            tz_name="Europe/Berlin",
+            now_utc=datetime(2026, 12, 4, 15, 5, tzinfo=UTC),
+        )
+        == "Heute - 16:00 (fällig)"
+    )
+    assert (
+        formatters.format_scheduled_upload_label(
+            datetime(2026, 12, 5, 16, 0, tzinfo=berlin),
+            tz_name="Europe/Berlin",
+            now_utc=datetime(2026, 12, 4, 13, 0, tzinfo=UTC),
+        )
+        == "Sa, 05.12.2026 - 16:00"
+    )
     assert formatters.format_recorded_at(None) == "unbekannt"
     assert formatters.decode_thumbnail_bytes(None) is None
     assert "Hochgeladen" in formatters.format_status_badge(VideoQueueStatus.UPLOADED)
@@ -61,6 +96,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(styles.inject_global_styles)
     assert callable(busy_overlay.sync_busy_overlay)
     assert "ytbot-busy-overlay" in styles._APP_CSS
+    assert "ytbot-upload-locking" in styles._APP_CSS
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
     assert callable(settings_view.render_settings_view)
@@ -241,6 +277,9 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert any("Warteschlange" in s.value for s in app.subheader)
     assert any("#1 - next" in md.value for md in app.markdown)
     assert queue_view._SOURCE_LOCAL == "📁 Lokal"
+    assert app.session_state["ytbot_queue_import_source"] == "📁 Lokal"
+    assert any("drive.google.com" in md.value for md in app.markdown)
+    assert any("ytbot-upload-danger" in md.value for md in app.markdown)
     assert not any("Vom Rechner" in md.value for md in app.markdown)
     assert not any("Vom Rechner" in b.label for b in app.button)
     assert not any("Vom Rechner" in c.value for c in app.caption)

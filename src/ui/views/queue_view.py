@@ -7,10 +7,11 @@ import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import streamlit as st
 
-from src.config.constants import DRIVE_WEB_URL_TEMPLATE
+from src.config.constants import DEFAULT_STAGING_FOLDER_NAME, DRIVE_WEB_URL_TEMPLATE
 from src.config.settings import AppSettings
 from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
 from src.domain.exceptions import BotError
@@ -40,11 +41,11 @@ from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.formatters import (
     decode_thumbnail_bytes,
     format_bytes,
-    format_datetime_display,
     format_duration,
     format_iso_date_with_weekday,
     format_recorded_at,
     format_resolution,
+    format_scheduled_upload_label,
     format_status_badge,
 )
 from src.ui.state import invalidate_app_cache
@@ -59,7 +60,7 @@ _PICKER_SESSION_KEY = "ytbot_queue_picker_session"
 _QUEUE_SOURCE_KEY = "ytbot_queue_import_source"
 _SOURCE_GOOGLE_PHOTOS = "📸 Google Fotos"
 _SOURCE_LOCAL = "📁 Lokal"
-_SOURCE_OPTIONS = (_SOURCE_GOOGLE_PHOTOS, _SOURCE_LOCAL)
+_SOURCE_OPTIONS = (_SOURCE_LOCAL, _SOURCE_GOOGLE_PHOTOS)
 _QUEUE_FLASH_KEY = "ytbot_queue_flash"
 _PC_UPLOADER_NONCE_KEY = "ytbot_pc_uploader_nonce"
 _CLEAR_ALL_CONFIRM_KEY = "ytbot_queue_confirm_clear_all"
@@ -333,6 +334,17 @@ def _render_google_photos_importer(
         _poll_picker_fragment()
 
 
+def _build_drive_staging_folder_url(settings: AppSettings) -> str:
+    """Erstellt einen sicheren Google-Drive-Link direkt zum Staging-Ordner."""
+    folder_id = (settings.drive_staging_folder_id or "").strip()
+    if folder_id:
+        raw_url = f"https://drive.google.com/drive/folders/{quote(folder_id, safe='')}"
+    else:
+        folder_name = (settings.drive_staging_folder_name or "").strip() or DEFAULT_STAGING_FOLDER_NAME
+        raw_url = f"https://drive.google.com/drive/search?q={quote(f'type:folder {folder_name}', safe='')}"
+    return sanitize_display_url(raw_url)
+
+
 def _render_pc_uploader(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -345,34 +357,39 @@ def _render_pc_uploader(
         accept_multiple_files=True,
         key=f"ytbot_pc_files_{current_account.account_id}_{nonce}",
     )
-    st.caption(
-        "💡 Max. 500 MB pro Video. Für sehr große Batches (> 500 MB gesamt) Videos besser "
-        "direkt in Google Drive (`youtube-upload-bot-staging`) hochladen und **🔄 Drive syncen** nutzen. "
-        "Während des Uploads Tab/Konto bitte nicht wechseln."
+    drive_folder_url = html.escape(_build_drive_staging_folder_url(settings), quote=True)
+    st.markdown(
+        f'<div class="ytbot-upload-hint">Große Batches (&gt; 500 MB gesamt) direkt in '
+        f'<a href="{drive_folder_url}" target="_blank" rel="noopener noreferrer">Google Drive</a> '
+        f"hochladen und 🔄 Drive syncen.</div>"
+        f'<div class="ytbot-upload-danger">Während des Uploads Tab/Konto NICHT wechseln, '
+        f"auf der Seite bleiben!</div>",
+        unsafe_allow_html=True,
     )
     if not uploaded_files:
         return
 
     total_bytes = sum(int(getattr(f, "size", 0) or 0) for f in uploaded_files)
-    st.caption(
-        f"📦 Ausgewählt: **{len(uploaded_files)} Video(s)** • **{format_bytes(total_bytes)}** gesamt"
-    )
     if total_bytes > _LOCAL_BATCH_WARN_BYTES:
-        st.warning(
-            f"⚠️ Großer Batch ({format_bytes(total_bytes)}): Auf Streamlit Cloud können sehr große "
-            "Multi-Uploads das Container-RAM-Limit erreichen."
+        for file_obj in uploaded_files:
+            file_obj.close()
+        st.session_state[_PC_UPLOADER_NONCE_KEY] = nonce + 1
+        _set_flash(
+            "error",
+            f"Auswahl zu groß ({format_bytes(total_bytes)} > 500 MB). "
+            "Bitte kleinere Batches wählen oder Videos direkt in Google Drive hochladen.",
         )
+        st.rerun()
 
-    submit_clicked = st.button(
-        f"⬆️ {len(uploaded_files)} Video(s) in Queue legen",
-        type="primary",
-        width="stretch",
-    )
     status_box = st.container()
-    if not submit_clicked:
-        return
-
     with status_box:
+        st.markdown(
+            "<style>"
+            "button, a[data-testid^='stBaseButton'], div[data-testid='stSegmentedControl'], "
+            "div[data-testid='stSelectbox'] { pointer-events: none !important; opacity: 0.45 !important; }"
+            "</style>",
+            unsafe_allow_html=True,
+        )
         try:
             creds = GoogleOAuthCredentialProvider(
                 settings,
@@ -469,7 +486,9 @@ def _render_pc_uploader(
             _set_flash("success" if imported > 0 else "warning", msg)
             st.rerun()
         except BotError as exc:
-            st.error(f"Upload fehlgeschlagen: {exc}")
+            st.session_state[_PC_UPLOADER_NONCE_KEY] = nonce + 1
+            _set_flash("error", f"Upload fehlgeschlagen: {exc}")
+            st.rerun()
 
 
 def _render_add_videos_card(
@@ -482,7 +501,7 @@ def _render_add_videos_card(
         st.subheader("➕ Videos hinzufügen")
 
         if st.session_state.get(_QUEUE_SOURCE_KEY) not in _SOURCE_OPTIONS:
-            st.session_state[_QUEUE_SOURCE_KEY] = _SOURCE_GOOGLE_PHOTOS
+            st.session_state[_QUEUE_SOURCE_KEY] = _SOURCE_LOCAL
 
         source = st.segmented_control(
             "Video-Quelle",
@@ -622,10 +641,9 @@ def _render_queue_item_card(
                 f"{loc_part}"
             )
             if settings.auto_upload_enabled:
-                upload_str = format_datetime_display(
+                upload_str = format_scheduled_upload_label(
                     scheduled_dt,
                     tz_name=settings.schedule_timezone,
-                    include_weekday=True,
                 )
                 u_txt, u_btn = st.columns([2.0, 1.3], vertical_alignment="center")
                 u_txt.markdown(f"⏰ Upload: **{upload_str}**")
@@ -853,6 +871,31 @@ def _render_queue_list_card(
                     st.rerun()
                 else:
                     queue_status.error("Video konnte nicht gelöscht werden.")
+
+        if (
+            settings.auto_upload_enabled
+            and scheduled_datetimes
+            and scheduled_datetimes[0].date().isoformat() == today_local
+            and _read_active_picker_state(current_account) is None
+        ):
+            @st.fragment(run_every=30)
+            def _watch_today_upload_fragment() -> None:
+                fresh_settings = repository.load_runtime_settings(
+                    settings,
+                    account_id=current_account.account_id,
+                )
+                fresh_count = repository.count_videos(
+                    VideoQueueStatus.QUEUED,
+                    account_id=current_account.account_id,
+                )
+                if (
+                    fresh_settings.last_auto_upload_date != settings.last_auto_upload_date
+                    or fresh_count != len(queued)
+                ):
+                    invalidate_app_cache()
+                    st.rerun(scope="app")
+
+            _watch_today_upload_fragment()
 
     skipped = repository.list_videos(
         status=VideoQueueStatus.SKIPPED,

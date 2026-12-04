@@ -31,6 +31,7 @@ _OAUTH_FLASH_KEY = "ytbot_oauth_flash"
 _OAUTH_NEXT_VIEW_KEY = "ytbot_oauth_next_view"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
+_LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
 
 _NAV_PAGES = ("🎬 Queue", "📺 Historie", "⚙️ Settings")
 
@@ -226,6 +227,16 @@ def run_streamlit_app() -> None:
     )
 
     selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
+    prev_page = st.session_state.get(_LAST_NAV_PAGE_KEY)
+    if prev_page != selected_page:
+        st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
+        if prev_page is not None:
+            invalidate_app_cache()
+            account_settings = get_cached_runtime_settings(
+                base_settings,
+                repository,
+                account_id=current_account.account_id,
+            )
 
     if selected_page == "🎬 Queue":
         render_queue_view(account_settings, repository, current_account, accounts)

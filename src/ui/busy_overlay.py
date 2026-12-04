@@ -1,4 +1,4 @@
-"""Clientseitiges Busy-Overlay ("Grauschleier") während Queue-Mutationen & Umsortierungen."""
+"""Clientseitiges Busy-Overlay, 500-MB-Batch-Schutz & Upload-Lock im Browser."""
 
 from __future__ import annotations
 
@@ -19,7 +19,11 @@ _BUSY_OVERLAY_KEY_PATTERN = (
 _BUSY_OVERLAY_JS = f"""
 const MUTATION_KEY_RE = {_BUSY_OVERLAY_KEY_PATTERN};
 const OVERLAY_ID = "ytbot-busy-overlay";
+const ALERT_ID = "ytbot-batch-limit-alert";
+const LOCK_CLASS = "ytbot-upload-locking";
 const FAILSAFE_TIMEOUT_MS = 30000;
+const UPLOAD_LOCK_FAILSAFE_MS = 180000;
+const MAX_LOCAL_BATCH_BYTES = 500 * 1024 * 1024;
 
 function clearTimers() {{
     if (window.__ytbotBusyFailsafeTimer) {{
@@ -30,6 +34,70 @@ function clearTimers() {{
         clearTimeout(window.__ytbotBusyHideTimer);
         window.__ytbotBusyHideTimer = null;
     }}
+}}
+
+function clearUploadLockTimer() {{
+    if (window.__ytbotUploadLockTimer) {{
+        clearTimeout(window.__ytbotUploadLockTimer);
+        window.__ytbotUploadLockTimer = null;
+    }}
+}}
+
+function setUploadLock(active) {{
+    clearUploadLockTimer();
+    if (!document.body) return;
+    if (active) {{
+        document.body.classList.add(LOCK_CLASS);
+        window.__ytbotUploadLockTimer = setTimeout(() => {{
+            if (document.body) document.body.classList.remove(LOCK_CLASS);
+            window.__ytbotUploadLockTimer = null;
+        }}, UPLOAD_LOCK_FAILSAFE_MS);
+    }} else {{
+        document.body.classList.remove(LOCK_CLASS);
+    }}
+}}
+
+function removeBatchLimitAlert() {{
+    if (window.__ytbotBatchAlertTimer) {{
+        clearTimeout(window.__ytbotBatchAlertTimer);
+        window.__ytbotBatchAlertTimer = null;
+    }}
+    const existing = document.getElementById(ALERT_ID);
+    if (existing) existing.remove();
+}}
+
+function showBatchLimitAlert(totalBytes) {{
+    removeBatchLimitAlert();
+    const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+    const box = document.createElement("div");
+    box.id = ALERT_ID;
+    box.setAttribute("role", "alert");
+
+    const msg = document.createElement("span");
+    msg.textContent =
+        "Auswahl zu groß (" +
+        totalMb +
+        " MB > 500 MB). Bitte kleinere Batches wählen oder Videos direkt in Google Drive hochladen.";
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "ytbot-batch-alert-close";
+    closeBtn.setAttribute("aria-label", "Hinweis schließen");
+    closeBtn.textContent = "✕";
+    closeBtn.addEventListener("click", removeBatchLimitAlert);
+
+    box.appendChild(msg);
+    box.appendChild(closeBtn);
+    document.body.appendChild(box);
+    window.__ytbotBatchAlertTimer = setTimeout(removeBatchLimitAlert, 12000);
+}}
+
+function sumFileSizes(fileList) {{
+    let total = 0;
+    for (let i = 0; i < fileList.length; i += 1) {{
+        total += Number(fileList[i] && fileList[i].size) || 0;
+    }}
+    return total;
 }}
 
 function showBusyOverlay() {{
@@ -102,12 +170,62 @@ function bindClickListenerOnce() {{
     );
 }}
 
+function bindUploadGuardOnce() {{
+    if (window.__ytbotUploadGuardBound) return;
+    window.__ytbotUploadGuardBound = true;
+
+    document.addEventListener(
+        "change",
+        (event) => {{
+            const target = event.target;
+            if (!target || !target.matches || !target.matches('input[type="file"]')) return;
+            if (!target.closest('[data-testid="stFileUploader"]')) return;
+            const files = target.files;
+            if (!files || files.length === 0) return;
+            const totalBytes = sumFileSizes(files);
+            if (totalBytes > MAX_LOCAL_BATCH_BYTES) {{
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                target.value = "";
+                showBatchLimitAlert(totalBytes);
+                return;
+            }}
+            removeBatchLimitAlert();
+            setUploadLock(true);
+        }},
+        true
+    );
+
+    document.addEventListener(
+        "drop",
+        (event) => {{
+            const target = event.target;
+            const dropzone = target && target.closest ? target.closest('[data-testid="stFileUploaderDropzone"]') : null;
+            if (!dropzone) return;
+            const files = event.dataTransfer && event.dataTransfer.files;
+            if (!files || files.length === 0) return;
+            const totalBytes = sumFileSizes(files);
+            if (totalBytes > MAX_LOCAL_BATCH_BYTES) {{
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                showBatchLimitAlert(totalBytes);
+                return;
+            }}
+            removeBatchLimitAlert();
+            setUploadLock(true);
+        }},
+        true
+    );
+}}
+
 export default function(component) {{
     bindClickListenerOnce();
+    bindUploadGuardOnce();
     const data = component && component.data;
     if (!data || data.op !== "sync") return;
     if (data.nonce !== window.__ytbotLastReleaseNonce) {{
         window.__ytbotLastReleaseNonce = data.nonce;
+        setUploadLock(false);
         hideBusyOverlay(false);
     }}
 }}
@@ -131,7 +249,7 @@ def _get_busy_overlay_component() -> Any:
 
 
 def sync_busy_overlay() -> None:
-    """Bindet den Queue-Klick-Schutz im Client und gibt ein aktives Overlay nach Rerun wieder frei."""
+    """Bindet Klick-Schutz & Upload-Guard im Client und gibt Sperren nach Rerun wieder frei."""
     nonce = int(st.session_state.get(_BUSY_OVERLAY_NONCE_KEY) or 0) + 1
     st.session_state[_BUSY_OVERLAY_NONCE_KEY] = nonce
     try:

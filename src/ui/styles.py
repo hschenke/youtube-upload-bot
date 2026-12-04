@@ -175,6 +175,61 @@ _APP_CSS = """
             transform: rotate(360deg);
         }
     }
+    .ytbot-upload-hint {
+        font-size: 0.82rem;
+        color: #94A3B8;
+        margin: 0.2rem 0 0.1rem 0;
+        line-height: 1.35;
+    }
+    .ytbot-upload-hint a {
+        color: #60A5FA;
+        font-weight: 600;
+        text-decoration: underline;
+    }
+    .ytbot-upload-danger {
+        font-size: 0.84rem;
+        font-weight: 600;
+        color: #F87171;
+        margin: 0.1rem 0 0.45rem 0;
+        line-height: 1.35;
+    }
+    body.ytbot-upload-locking button,
+    body.ytbot-upload-locking a[data-testid^="stBaseButton"],
+    body.ytbot-upload-locking div[data-testid="stSegmentedControl"],
+    body.ytbot-upload-locking div[data-testid="stSelectbox"] {
+        pointer-events: none !important;
+        opacity: 0.45 !important;
+        cursor: not-allowed !important;
+    }
+    #ytbot-batch-limit-alert {
+        position: fixed;
+        top: 1rem;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 1000000;
+        max-width: min(560px, calc(100vw - 2rem));
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+        padding: 0.85rem 1rem;
+        border-radius: 10px;
+        background: rgba(127, 29, 29, 0.96);
+        border: 1px solid rgba(248, 113, 113, 0.7);
+        color: #FEF2F2;
+        font-size: 0.9rem;
+        font-weight: 600;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5);
+    }
+    .ytbot-batch-alert-close {
+        background: transparent;
+        border: none;
+        color: #FECACA;
+        font-size: 1rem;
+        font-weight: 700;
+        cursor: pointer;
+        padding: 0 0.25rem;
+        line-height: 1;
+    }
     @media (max-width: 768px) {
         .block-container {
             padding-top: 3.5rem !important;
