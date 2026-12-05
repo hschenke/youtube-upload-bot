@@ -46,10 +46,16 @@ def render_upload_success_email(
     safe_format = html.escape(_format_video_type(profile_name))
     safe_yt_url = html.escape(sanitize_display_url(result.youtube_url), quote=True)
     safe_privacy = html.escape(result.privacy_status.value)
+    has_channel = bool(channel_label.strip())
     channel_line = (
-        f"<p><b>Kanal:</b> {html.escape(channel_label.strip())}</p>"
-        if channel_label.strip()
+        f"<p style='margin-top:0;'><b>Kanal:</b> {html.escape(channel_label.strip())}</p>"
+        if has_channel
         else ""
+    )
+    title_line = (
+        f"<p><b>Titel:</b> {safe_title}</p>"
+        if has_channel
+        else f"<p style='margin-top:0;'><b>Titel:</b> {safe_title}</p>"
     )
 
     dash_btn = ""
@@ -63,9 +69,8 @@ def render_upload_success_email(
     return (
         "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:600px;"
         "padding:20px;background:#0d1117;color:#f0f6fc;border-radius:10px;'>"
-        "<h2 style='margin-top:0;color:#ff4b4b;'>🎬 Neues YouTube-Video hochgeladen</h2>"
         f"{channel_line}"
-        f"<p><b>Titel:</b> {safe_title}</p>"
+        f"{title_line}"
         f"<p><b>Format:</b> {safe_format} &nbsp;|&nbsp; <b>Sichtbarkeit:</b> {safe_privacy}</p>"
         f"<p><b>Verbleibende Videos in der Warteschlange:</b> {int(remaining_in_queue)}</p>"
         "<p style='margin-top:20px;'>"
