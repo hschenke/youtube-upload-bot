@@ -326,10 +326,16 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert any("UI Clip Title 12" in md.value for md in app.markdown)
     assert not any("UI Clip Title 1<" in md.value or ">UI Clip Title 2<" in md.value for md in app.markdown)
 
+    app.query_params["view"] = "manage"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("YT-Verwaltung" in s.value for s in app.subheader)
+    assert not any("hochladen" in b.label.lower() and "nicht gelistet" in b.label.lower() for b in app.button)
+
     app.query_params["view"] = "test"
     app.run(timeout=15)
     assert not app.exception
-    assert any("KI-Testmodus" in s.value for s in app.subheader)
+    assert any("YT-Verwaltung" in s.value for s in app.subheader)
 
     app.query_params["view"] = "settings"
     app.run(timeout=15)

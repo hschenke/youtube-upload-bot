@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -40,6 +41,42 @@ from src.security.sanitization import sanitize_youtube_description, sanitize_you
 logger = logging.getLogger(__name__)
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
+# USD-Preise pro 1 Mio. Tokens (Input, Output+Thinking), abgestimmt mit ai_brain.pricing
+_GEMINI_RATES_PER_1M: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("gemini-4-carbon", (4.00, 20.00)),
+    ("gemini-4-argon", (4.00, 20.00)),
+    ("gemini-4-neon", (3.00, 15.00)),
+    ("gemini-4-hydrogen", (1.50, 7.50)),
+    ("gemini-3.9-flash", (0.75, 3.75)),
+    ("gemini-3.8-flash", (0.75, 3.75)),
+    ("gemini-3.7-flash", (0.75, 3.75)),
+    ("gemini-3.6-flash", (0.75, 3.75)),
+    ("gemini-3.5-flash-lite", (0.30, 2.50)),
+    ("gemini-3.1-flash-lite", (0.25, 1.50)),
+    ("gemini-3.1-pro", (2.00, 12.00)),
+    ("gemini-2.5-flash-lite", (0.10, 0.40)),
+    ("gemini-2.5-flash", (0.30, 2.50)),
+    ("gemini-2.5-pro", (1.25, 10.00)),
+)
+
+
+@dataclass(frozen=True)
+class MetadataUsageStats:
+    """Telemetrie über Modell, Tier, Budget, Token-Kontext und geschätzte Paid-Kosten."""
+
+    model_used: str = ""
+    tier: str = ""
+    budget_mode: str = ""
+    input_tokens: int = 0
+    output_tokens: int = 0
+    thought_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    prompt_chars: int = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens + self.thought_tokens
+
 
 class VideoMetadataGenerator(Protocol):
     """Abstrakte Schnittstelle für Video-Metadaten-Generatoren."""
@@ -55,6 +92,50 @@ class VideoMetadataGenerator(Protocol):
 def is_ai_brain_configured() -> bool:
     """Prüft schnell und ohne Netzwerkanfrage, ob ein gültiger `AI_BRAIN_KEY` gesetzt ist."""
     return bool(ai_brain is not None and ai_brain.is_configured())
+
+
+def _safe_int_attr(obj: Any, *names: str) -> int:
+    for name in names:
+        val = obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    return 0
+
+
+def _extract_usage_tokens(interaction: Any) -> tuple[int, int, int]:
+    """Liest `(input_tokens, output_tokens, thought_tokens)` aus `interaction.usage`."""
+    usage = getattr(interaction, "usage", None)
+    if usage is None:
+        return 0, 0, 0
+    in_tok = _safe_int_attr(
+        usage, "total_input_tokens", "input_tokens", "prompt_tokens", "prompt_token_count"
+    )
+    out_tok = _safe_int_attr(
+        usage, "total_output_tokens", "output_tokens", "completion_tokens", "candidates_token_count"
+    )
+    thought_tok = _safe_int_attr(
+        usage, "total_thought_tokens", "thought_tokens", "reasoning_tokens", "thoughts_token_count"
+    )
+    return in_tok, out_tok, thought_tok
+
+
+def _estimate_gemini_cost_usd(
+    model_name: str,
+    input_tokens: int,
+    output_tokens: int,
+    thought_tokens: int = 0,
+) -> float:
+    """Schätzt die USD-Kosten pro Anfrage anhand bekannter Gemini-Token-Preise."""
+    if input_tokens <= 0 and output_tokens <= 0 and thought_tokens <= 0:
+        return 0.0
+    low = (model_name or "").strip().lower()
+    in_rate, out_rate = 0.75, 3.75
+    for prefix, rates in _GEMINI_RATES_PER_1M:
+        if prefix in low:
+            in_rate, out_rate = rates
+            break
+    cost = (input_tokens * in_rate + (output_tokens + thought_tokens) * out_rate) / 1_000_000.0
+    return round(max(0.0, cost), 6)
 
 
 def build_video_metadata_prompt(video: VideoQueueItem, profile: UploadProfile) -> str:
@@ -171,6 +252,11 @@ class TemplateVideoMetadataGenerator:
     """Deterministischer Fallback-Generator ohne externe KI-Abhängigkeit."""
 
     last_model_used: str = "template"
+    last_usage: MetadataUsageStats = MetadataUsageStats(
+        model_used="template",
+        tier="template",
+        budget_mode="free",
+    )
 
     def generate(
         self,
@@ -211,10 +297,15 @@ class AIBrainVideoMetadataGenerator:
         *,
         caller: str = AI_BRAIN_CALLER_NAME,
         tier: str = "auto",
+        allow_paid: bool | None = None,
+        on_action: Callable[[str], None] | None = None,
     ) -> None:
         self._caller = caller
         self._tier = tier
+        self._allow_paid = allow_paid
+        self._on_action = on_action
         self.last_model_used: str = ""
+        self.last_usage: MetadataUsageStats = MetadataUsageStats()
 
     def generate(
         self,
@@ -222,29 +313,111 @@ class AIBrainVideoMetadataGenerator:
         video: VideoQueueItem,
         profile: UploadProfile,
     ) -> GeneratedVideoMetadata:
-        """Analysiert `video_path` über `brain.analyze_video_structured` mit `tier='auto'`."""
+        """Analysiert `video_path` über `brain.analyze_video_structured` mit Policy/Tier-Support."""
         if ai_brain is None:
             raise LLMProviderError("ai_brain-Paket ist nicht installiert.")
 
         prompt = build_video_metadata_prompt(video, profile)
         system_instruction = build_video_system_instruction(profile)
+        prompt_chars = len(prompt) + len(system_instruction)
 
         with ai_brain.connect(caller=self._caller) as brain:
+            resolved_tier, resolved_budget = self._resolve_policy_labels(brain)
+            call_kwargs: dict[str, Any] = {
+                "mime_type": video.mime_type or "video/mp4",
+                "tier": self._tier,
+                "system_instruction": system_instruction,
+            }
+            if self._allow_paid is not None:
+                call_kwargs["allow_paid"] = self._allow_paid
+            if self._on_action is not None:
+                call_kwargs["on_action"] = self._on_action
+
             parsed, model_used = brain.analyze_video_structured(
                 video_path,
                 prompt,
                 GeneratedVideoMetadata,
-                mime_type=video.mime_type or "video/mp4",
-                tier=self._tier,
-                system_instruction=system_instruction,
+                **call_kwargs,
             )
-        self.last_model_used = str(model_used or "")
+            self.last_model_used = str(model_used or "")
+            self.last_usage = self._collect_usage_stats(
+                brain,
+                model_used=self.last_model_used,
+                fallback_tier=resolved_tier,
+                fallback_budget=resolved_budget,
+                prompt_chars=prompt_chars,
+            )
+
         logger.info(
             "AI-Brain Video-Analyse erfolgreich (Modell: %s) für '%s'.",
             self.last_model_used or "unbekannt",
             video.filename,
         )
         return compose_final_metadata(parsed, profile, video)
+
+    def _resolve_policy_labels(self, brain: Any) -> tuple[str, str]:
+        resolved_tier = self._tier if self._tier != "auto" else ""
+        resolved_budget = (
+            ("paid" if self._allow_paid else "free") if self._allow_paid is not None else ""
+        )
+        get_policy = getattr(brain, "get_app_policy", None)
+        if callable(get_policy) and (not resolved_tier or not resolved_budget):
+            try:
+                policy = get_policy()
+                if not resolved_tier and getattr(policy, "llm_tier", None) is not None:
+                    resolved_tier = str(getattr(policy.llm_tier, "value", policy.llm_tier)).lower()
+                if not resolved_budget and hasattr(policy, "allow_paid"):
+                    resolved_budget = "paid" if policy.allow_paid else "free"
+            except Exception as exc:
+                logger.debug("AI-Brain Policy-Abruf für Telemetrie übersprungen: %s", exc)
+        return resolved_tier or self._tier, resolved_budget or "free"
+
+    def _collect_usage_stats(
+        self,
+        brain: Any,
+        *,
+        model_used: str,
+        fallback_tier: str,
+        fallback_budget: str,
+        prompt_chars: int,
+    ) -> MetadataUsageStats:
+        in_tok = 0
+        out_tok = 0
+        est_cost = 0.0
+        eff_tier = fallback_tier
+        eff_budget = fallback_budget
+
+        list_logs = getattr(brain, "list_access_logs", None)
+        if callable(list_logs):
+            try:
+                logs = list_logs(limit=5, caller_app=self._caller)
+                for entry in logs or ():
+                    if (
+                        getattr(entry, "action", "") == "analyze_video_structured"
+                        and getattr(entry, "status", "") == "Success"
+                    ):
+                        in_tok = int(getattr(entry, "input_tokens", 0) or 0)
+                        out_tok = int(getattr(entry, "output_tokens", 0) or 0)
+                        est_cost = float(getattr(entry, "estimated_cost_usd", 0.0) or 0.0)
+                        eff_tier = str(getattr(entry, "tier", "") or eff_tier)
+                        eff_budget = str(getattr(entry, "budget_mode", "") or eff_budget)
+                        break
+            except Exception as exc:
+                logger.debug("AI-Brain Zugriffslog-Telemetrie übersprungen: %s", exc)
+
+        if eff_budget == "paid" and est_cost <= 0.0 and (in_tok > 0 or out_tok > 0):
+            est_cost = _estimate_gemini_cost_usd(model_used, in_tok, out_tok)
+
+        return MetadataUsageStats(
+            model_used=model_used,
+            tier=eff_tier,
+            budget_mode=eff_budget,
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            thought_tokens=0,
+            estimated_cost_usd=est_cost,
+            prompt_chars=prompt_chars,
+        )
 
 
 class GeminiVideoMetadataGenerator:
@@ -261,6 +434,7 @@ class GeminiVideoMetadataGenerator:
         self._client = client or self._create_client(settings.gemini_api_key)
         self._models = self._build_model_chain(settings)
         self.last_model_used: str = ""
+        self.last_usage: MetadataUsageStats = MetadataUsageStats()
 
     @staticmethod
     def _create_client(api_key: str) -> genai.Client:
@@ -320,6 +494,7 @@ class GeminiVideoMetadataGenerator:
             uploaded = self._upload_and_wait_active(video_path, video.mime_type)
             prompt = self._build_prompt(video, profile)
             system_instruction = build_video_system_instruction(profile)
+            prompt_chars = len(prompt) + len(system_instruction)
 
             last_exc: Exception | None = None
             for attempt in range(LLM_MAX_ATTEMPTS):
@@ -349,7 +524,19 @@ class GeminiVideoMetadataGenerator:
                     if not raw_text:
                         raise ValueError("Leere JSON-Antwort von Gemini erhalten.")
                     parsed = GeneratedVideoMetadata.model_validate_json(raw_text)
+                    in_tok, out_tok, thought_tok = _extract_usage_tokens(interaction)
+                    est_cost = _estimate_gemini_cost_usd(model_name, in_tok, out_tok, thought_tok)
                     self.last_model_used = model_name
+                    self.last_usage = MetadataUsageStats(
+                        model_used=model_name,
+                        tier="direct",
+                        budget_mode="direct",
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        thought_tokens=thought_tok,
+                        estimated_cost_usd=est_cost,
+                        prompt_chars=prompt_chars,
+                    )
                     return compose_final_metadata(parsed, profile, video)
                 except Exception as exc:
                     last_exc = exc
@@ -382,6 +569,7 @@ class FallbackVideoMetadataGenerator:
         self._generators = list(generators)
         self.last_engine_used: str = ""
         self.last_model_used: str = ""
+        self.last_usage: MetadataUsageStats = MetadataUsageStats()
 
     def generate(
         self,
@@ -396,6 +584,9 @@ class FallbackVideoMetadataGenerator:
                 result = generator.generate(video_path, video, profile)
                 self.last_engine_used = engine_name
                 self.last_model_used = str(getattr(generator, "last_model_used", "") or "")
+                gen_usage = getattr(generator, "last_usage", None)
+                if isinstance(gen_usage, MetadataUsageStats):
+                    self.last_usage = gen_usage
                 return result
             except Exception as exc:
                 last_exc = exc

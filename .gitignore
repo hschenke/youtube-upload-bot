@@ -22,6 +22,7 @@ data/*.db
 data/*.sqlite*
 data/*.db-wal
 data/*.db-shm
+data/test_videos/
 tmp/
 output/
 *.mp4

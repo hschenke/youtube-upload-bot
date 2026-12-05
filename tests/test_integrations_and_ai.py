@@ -361,6 +361,22 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
         def __exit__(self, *args: object) -> None:
             return None
 
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier="standard", allow_paid=True)
+
+        def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
+            return [
+                SimpleNamespace(
+                    action="analyze_video_structured",
+                    status="Success",
+                    tier="standard",
+                    budget_mode="paid",
+                    input_tokens=4200,
+                    output_tokens=510,
+                    estimated_cost_usd=0.010125,
+                )
+            ]
+
         def analyze_video_structured(
             self,
             video_path: Path,
@@ -423,6 +439,13 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
     assert "Sylt" in str(analyze_calls[0]["prompt"])
     assert "YouTube metadata expert" in str(analyze_calls[0]["system_instruction"])
     assert gen.last_model_used == "gemini-3.8-flash"
+    assert gen.last_usage.tier == "standard"
+    assert gen.last_usage.budget_mode == "paid"
+    assert gen.last_usage.input_tokens == 4200
+    assert gen.last_usage.output_tokens == 510
+    assert gen.last_usage.total_tokens == 4710
+    assert gen.last_usage.estimated_cost_usd == pytest.approx(0.010125)
+    assert gen.last_usage.prompt_chars > 0
     assert "#Shorts" in meta.hashtags
     assert "#Sunset" in meta.hashtags
     assert "Subscribe!" in meta.description
@@ -459,6 +482,22 @@ def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
 
         def __exit__(self, *args: object) -> None:
             return None
+
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier="standard", allow_paid=True)
+
+        def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
+            return [
+                SimpleNamespace(
+                    action="analyze_video_structured",
+                    status="Success",
+                    tier="standard",
+                    budget_mode="paid",
+                    input_tokens=4200,
+                    output_tokens=510,
+                    estimated_cost_usd=0.010125,
+                )
+            ]
 
         def analyze_video_structured(self, *args: object, **kwargs: object) -> object:
             raise BrainError("Turso token expired")
@@ -523,49 +562,75 @@ def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
     assert gemini_calls == 2
 
 
-def test_mode_ai_comparison_and_unlisted_short_upload(
+def test_mode_ai_comparison_and_saved_test_video(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import io
+
+    from src.ai.metadata_generator import MetadataUsageStats
     from src.domain.models import MediaProbeResult
     from src.worker.test_mode import (
         TestAIEngine,
-        build_test_video_context,
+        build_context_from_saved_test_video,
+        delete_saved_test_video,
+        load_saved_test_video,
         run_single_ai_test,
-        upload_test_short_unlisted,
+        save_test_video,
     )
 
-    video_file = tmp_path / "test_short.mp4"
-    video_file.write_bytes(b"short-bytes")
-
+    test_store = tmp_path / "test_videos"
     probe = MediaProbeResult(
         raw_width=1920,
         raw_height=1080,
         display_width=1080,
         display_height=1920,
         rotation_degrees=90,
-        duration_seconds=25.0,
+        duration_seconds=9.5,
         fps=30.0,
     )
-    video, profile, is_short = build_test_video_context(
-        filename="test_short.mp4",
-        mime_type="video/mp4",
-        size_bytes=video_file.stat().st_size,
-        probe_res=probe,
-        location_name="Berlin",
+
+    saved = save_test_video(
+        "acc_test_1",
+        io.BytesIO(b"fake-short-video-bytes"),
+        filename="../../IMG_6642.MOV",
+        mime_type="video/quicktime",
+        size_bytes=22,
+        base_dir=test_store,
+        probe_fn=lambda p: probe,
+        location_fn=lambda pr: "Galveston, Texas",
     )
+    assert saved.video_path.is_file()
+    assert saved.filename == "IMG_6642.MOV"
+    assert saved.location_name == "Galveston, Texas"
+    assert load_saved_test_video("acc_other", base_dir=test_store) is None
+
+    reloaded = load_saved_test_video("acc_test_1", base_dir=test_store)
+    assert reloaded is not None
+    assert reloaded.filename == "IMG_6642.MOV"
+
+    video, profile, is_short = build_context_from_saved_test_video(reloaded)
     assert is_short is True
-    assert profile.privacy_status == PrivacyStatus.UNLISTED
+    assert video.location_name == "Galveston, Texas"
 
     class _BrainGen:
-        last_model_used = "gemini-3.8-flash"
+        last_model_used = "gemini-4-hydrogen"
+        last_usage = MetadataUsageStats(
+            model_used="gemini-4-hydrogen",
+            tier="standard",
+            budget_mode="paid",
+            input_tokens=3600,
+            output_tokens=420,
+            estimated_cost_usd=0.00855,
+            prompt_chars=950,
+        )
 
         def generate(self, vp: Path, vid: VideoQueueItem, prof: UploadProfile) -> GeneratedVideoMetadata:
             return GeneratedVideoMetadata(
                 title="AI-Brain Short Title",
                 description="Brain description",
-                hashtags=["#Shorts", "#Berlin"],
-                tags=["shorts"],
+                hashtags=["#Shorts", "#Galveston"],
+                tags=["shorts", "galveston ferry"],
             )
 
     class _FailingGeminiGen:
@@ -576,21 +641,28 @@ def test_mode_ai_comparison_and_unlisted_short_upload(
     settings = AppSettings(gemini_api_key="fake-gem-key")
 
     res_brain = run_single_ai_test(
-        video_file,
+        reloaded.video_path,
         video,
         profile,
         engine=TestAIEngine.AI_BRAIN,
         settings=settings,
+        ai_brain_tier="standard",
+        ai_brain_allow_paid=True,
         ai_brain_generator=_BrainGen(),
     )
     assert res_brain.ok is True
-    assert res_brain.model_used == "gemini-3.8-flash"
+    assert res_brain.model_used == "gemini-4-hydrogen"
+    assert res_brain.tier_label == "Standard"
+    assert res_brain.budget_label == "Paid"
+    assert res_brain.total_tokens == 4020
+    assert res_brain.estimated_cost_usd == pytest.approx(0.00855)
+    assert res_brain.prompt_chars == 950
     assert res_brain.metadata is not None
     assert res_brain.metadata.title == "AI-Brain Short Title"
 
-    # Im Testmodus gibt es keinen stillen Cross-Fallback auf die andere KI
+    # Im Vergleichsmodus gibt es keinen stillen Cross-Fallback auf die andere KI
     res_gem_fail = run_single_ai_test(
-        video_file,
+        reloaded.video_path,
         video,
         profile,
         engine=TestAIEngine.GEMINI_DIRECT,
@@ -600,29 +672,5 @@ def test_mode_ai_comparison_and_unlisted_short_upload(
     assert res_gem_fail.ok is False
     assert "Direct key broken" in res_gem_fail.error
 
-    captured: dict[str, object] = {}
-
-    class _FakeInsertReq:
-        def next_chunk(self) -> tuple[object, dict]:
-            return None, {"id": "yt_unlisted_99"}
-
-    class _FakeVideosResource:
-        def insert(self, part: str, body: dict, media_body: object) -> _FakeInsertReq:
-            captured.update(body)
-            return _FakeInsertReq()
-
-    yt_client = YouTubeUploaderClient(
-        _FakeCreds(),  # type: ignore[arg-type]
-        service=SimpleNamespace(videos=lambda: _FakeVideosResource()),
-    )
-    upload_res = upload_test_short_unlisted(
-        video_file,
-        metadata=res_brain.metadata,
-        profile=profile,
-        is_short=is_short,
-        youtube_client=yt_client,
-    )
-    assert upload_res.video_id == "yt_unlisted_99"
-    assert upload_res.privacy_status == PrivacyStatus.UNLISTED
-    assert upload_res.youtube_url == "https://youtube.com/shorts/yt_unlisted_99"
-    assert captured["status"]["privacyStatus"] == "unlisted"  # type: ignore[index]
+    assert delete_saved_test_video("acc_test_1", base_dir=test_store) is True
+    assert load_saved_test_video("acc_test_1", base_dir=test_store) is None

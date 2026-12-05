@@ -1,11 +1,12 @@
-"""Testmodus-Ansicht: Unlisted-Short-Upload & direkter KI-Vergleich (Alt vs. Neu)."""
+"""YT-Verwaltung: Reiner KI-Vergleich (AI-Brain vs. Gemini Direkt) mit persistenter Testdatei."""
 
 from __future__ import annotations
 
-import shutil
-import tempfile
-from pathlib import Path
-from typing import Any
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, TypeVar
 
 import streamlit as st
 
@@ -13,68 +14,150 @@ from src.ai.metadata_generator import is_ai_brain_configured
 from src.config.constants import MAX_VIDEO_FILE_SIZE_BYTES
 from src.config.settings import AppSettings
 from src.domain.exceptions import BotError
-from src.domain.models import GoogleAccountRecord, UploadProfile, UploadResult, VideoQueueItem
-from src.integrations.youtube_uploader import YouTubeUploaderClient
-from src.media.probe import probe_video_file, resolve_probe_location_name
-from src.security.google_oauth import GoogleOAuthCredentialProvider
-from src.security.sanitization import get_safe_filepath, sanitize_display_url, sanitize_filename
+from src.domain.models import GoogleAccountRecord, VideoQueueItem
+from src.security.sanitization import sanitize_filename
 from src.storage.repository import SqlBotRepository
 from src.ui.formatters import format_bytes, format_duration, format_resolution
 from src.worker.test_mode import (
+    SavedTestVideo,
     TestAIEngine,
     TestAIResult,
-    build_test_video_context,
+    build_context_from_saved_test_video,
+    delete_saved_test_video,
+    load_saved_test_video,
     run_single_ai_test,
-    upload_test_short_unlisted,
+    save_test_video,
 )
 
 _TEST_STATE_KEY = "ytbot_test_mode_state"
-_MODE_AI_BRAIN = "🧠 Neu: AI-Brain"
-_MODE_GEMINI_DIRECT = "✨ Alt: Gemini Direkt"
+_UPLOADER_NONCE_KEY = "ytbot_mgmt_uploader_nonce"
 _MODE_COMPARE = "⚖️ Beide vergleichen"
-_MODE_OPTIONS = (_MODE_AI_BRAIN, _MODE_GEMINI_DIRECT, _MODE_COMPARE)
+_MODE_AI_BRAIN = "🧠 Nur AI-Brain (Neu)"
+_MODE_GEMINI_DIRECT = "✨ Nur Gemini Direkt (Alt)"
+_MODE_OPTIONS = (_MODE_COMPARE, _MODE_AI_BRAIN, _MODE_GEMINI_DIRECT)
+
+_TIER_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("auto", "Policy (auto)"),
+    ("fast", "Fast"),
+    ("standard", "Standard"),
+    ("deep", "Deep"),
+)
+_BUDGET_OPTIONS: tuple[tuple[bool | None, str], ...] = (
+    (None, "Policy (auto)"),
+    (False, "Free ($0)"),
+    (True, "Paid erlaubt"),
+)
+_EXPECTED_SECONDS_BY_ENGINE: dict[str, float] = {
+    "ai_brain:fast": 16.0,
+    "ai_brain:standard": 28.0,
+    "ai_brain:deep": 38.0,
+    "ai_brain:auto": 26.0,
+    "gemini_direct": 22.0,
+}
+
+T = TypeVar("T")
 
 
-def _materialize_uploaded_video(
-    uploaded_file: Any,
-    tmp_dir: str,
-) -> tuple[Path, VideoQueueItem, UploadProfile, bool]:
-    safe_name = sanitize_filename(getattr(uploaded_file, "name", "test_short.mp4"))
-    target = get_safe_filepath(Path(tmp_dir), safe_name)
-    uploaded_file.seek(0)
-    with target.open("wb") as handle:
-        shutil.copyfileobj(uploaded_file, handle, length=1024 * 1024)
-    try:
-        probe_res = probe_video_file(target)
-    except BotError:
-        probe_res = None
-    location_name = resolve_probe_location_name(probe_res)
-    file_size = int(getattr(uploaded_file, "size", 0) or target.stat().st_size)
-    mime_type = str(getattr(uploaded_file, "type", "") or "video/mp4")
-    video, profile, is_short = build_test_video_context(
-        filename=safe_name,
-        mime_type=mime_type,
-        size_bytes=file_size,
-        probe_res=probe_res,
-        location_name=location_name,
-    )
-    return target, video, profile, is_short
+def _format_cost_summary(res: TestAIResult) -> str:
+    if res.budget_label == "Free ($0)":
+        return "$0.00 (Free)"
+    usd = float(res.estimated_cost_usd or 0.0)
+    cents = usd * 100.0
+    cents_str = f"{cents:.2f}".replace(".", ",")
+    if res.engine == TestAIEngine.GEMINI_DIRECT:
+        if usd > 0.0:
+            return f"~${usd:.4f} ({cents_str} ct, falls Paid-Key)"
+        return "k. A. (keine Token-Daten)"
+    if usd > 0.0:
+        return f"${usd:.4f} ({cents_str} ct)"
+    return "$0.0000 (Paid)"
 
 
-def _render_result_card(res: TestAIResult) -> None:
+def _format_tokens_summary(res: TestAIResult, video: VideoQueueItem) -> str:
+    parts: list[str] = []
+    if res.total_tokens > 0:
+        tok_detail = f"{res.input_tokens:,} In / {res.output_tokens:,} Out".replace(",", ".")
+        if res.thought_tokens > 0:
+            tok_detail += f" / {res.thought_tokens:,} Thinking".replace(",", ".")
+        total_str = f"{res.total_tokens:,}".replace(",", ".")
+        parts.append(f"Tokens: {tok_detail} ({total_str} gesamt)")
+    else:
+        parts.append("Tokens: k. A.")
+
+    ctx_parts: list[str] = []
+    if res.prompt_chars > 0:
+        ctx_parts.append(f"{res.prompt_chars:,} Zeichen Prompt".replace(",", "."))
+    if video.duration_seconds is not None:
+        ctx_parts.append(f"{format_duration(video.duration_seconds)} Video")
+    if ctx_parts:
+        parts.append(f"Kontext: {' + '.join(ctx_parts)}")
+    return " • ".join(parts)
+
+
+def _run_engine_with_progress(
+    bar: Any,
+    *,
+    fn: Callable[[Callable[[str], None]], T],
+    phase_start: float,
+    phase_end: float,
+    expected_seconds: float,
+    label: str,
+) -> T:
+    """Führt einen KI-Lauf asynchron aus und aktualisiert den Fortschrittsbalken mit % & ETA."""
+    action_lock = threading.Lock()
+    latest_action = {"text": label}
+
+    def _on_action(msg: str) -> None:
+        clean = (msg or "").strip()
+        if clean:
+            with action_lock:
+                latest_action["text"] = clean
+
+    started = time.monotonic()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(fn, _on_action)
+        while not future.done():
+            elapsed = time.monotonic() - started
+            ratio = min(0.94, elapsed / max(1.0, expected_seconds))
+            pct = phase_start + (phase_end - phase_start) * ratio
+            pct_int = max(1, min(99, int(round(pct * 100))))
+            rem = max(0, int(round(expected_seconds - elapsed)))
+            eta_txt = f"~{rem}s verbleibend" if rem > 0 else "läuft noch…"
+            with action_lock:
+                step_txt = latest_action["text"]
+            bar.progress(
+                min(0.99, max(0.01, pct)),
+                text=f"{pct_int}% • {step_txt} ({elapsed:.0f}s, {eta_txt})",
+            )
+            time.sleep(0.25)
+        result = future.result()
+
+    end_pct_int = max(1, min(99, int(round(phase_end * 100))))
+    bar.progress(min(0.99, phase_end), text=f"{end_pct_int}% • {label} fertig.")
+    return result
+
+
+def _render_result_card(res: TestAIResult, video: VideoQueueItem) -> None:
     with st.container(border=True):
         st.markdown(f"**{res.engine_label}**")
         if not res.ok or res.metadata is None:
             st.error(res.error or "Analyse fehlgeschlagen.")
             return
-        st.caption(f"Modell: `{res.model_used}` • Dauer: `{res.duration_seconds:.2f}s`")
+        tier_part = f" • Variante: `{res.tier_label}`" if res.tier_label else ""
+        budget_part = f" • Budget: `{res.budget_label}`" if res.budget_label else ""
+        st.caption(
+            f"Modell: `{res.model_used}`{tier_part}{budget_part} • Dauer: `{res.duration_seconds:.2f}s`"
+        )
+        st.caption(
+            f"Verbrauch: `{_format_cost_summary(res)}` • {_format_tokens_summary(res, video)}"
+        )
         st.markdown(f"**Titel:** {res.metadata.title}")
         st.text_area(
             "Beschreibung",
             value=res.metadata.description,
-            height=130,
+            height=135,
             disabled=True,
-            key=f"ytbot_test_desc_{res.engine.value}",
+            key=f"ytbot_mgmt_desc_{res.engine.value}",
         )
         if res.metadata.hashtags:
             st.caption(f"Hashtags: {' '.join(res.metadata.hashtags)}")
@@ -82,42 +165,96 @@ def _render_result_card(res: TestAIResult) -> None:
             st.caption(f"Tags: {', '.join(res.metadata.tags)}")
 
 
-def _perform_unlisted_upload(
+def _handle_new_test_upload(
     uploaded_file: Any,
     *,
-    settings: AppSettings,
-    repository: SqlBotRepository,
-    account: GoogleAccountRecord,
-    result: TestAIResult,
+    account_id: str,
     status_area: Any,
-) -> UploadResult | None:
-    if result.metadata is None:
-        status_area.error("Keine gültigen Metadaten für den Upload vorhanden.")
-        return None
-    with status_area, st.spinner(
-        f"Lade Short mit '{result.engine_label}' als Nicht gelistet auf YouTube hoch..."
-    ):
+) -> None:
+    if uploaded_file is None:
+        return
+    file_size = int(getattr(uploaded_file, "size", 0) or 0)
+    if file_size > MAX_VIDEO_FILE_SIZE_BYTES:
+        status_area.error(
+            f"Datei zu groß ({format_bytes(file_size)} > {format_bytes(MAX_VIDEO_FILE_SIZE_BYTES)})."
+        )
+        return
+    safe_name = sanitize_filename(getattr(uploaded_file, "name", "test_video.mp4"))
+    mime_type = str(getattr(uploaded_file, "type", "") or "video/mp4")
+    with status_area, st.spinner(f"Speichere '{safe_name}' & lese Video-Metadaten..."):
         try:
-            with tempfile.TemporaryDirectory(prefix="ytbot_test_up_") as tmp_dir:
-                local_path, _, profile, is_short = _materialize_uploaded_video(
-                    uploaded_file, tmp_dir
-                )
-                creds = GoogleOAuthCredentialProvider(
-                    settings,
-                    repository=repository,
-                    account_id=account.account_id,
-                )
-                yt_client = YouTubeUploaderClient(creds)
-                return upload_test_short_unlisted(
-                    local_path,
-                    metadata=result.metadata,
-                    profile=profile,
-                    is_short=is_short,
-                    youtube_client=yt_client,
-                )
+            save_test_video(
+                account_id,
+                uploaded_file,
+                filename=safe_name,
+                mime_type=mime_type,
+                size_bytes=file_size,
+            )
+            st.session_state[_UPLOADER_NONCE_KEY] = (
+                int(st.session_state.get(_UPLOADER_NONCE_KEY) or 0) + 1
+            )
+            st.session_state.pop(_TEST_STATE_KEY, None)
+            st.rerun()
         except BotError as exc:
-            st.error(f"YouTube-Upload fehlgeschlagen: {exc}")
-            return None
+            st.error(f"Testdatei konnte nicht gespeichert werden: {exc}")
+
+
+def _render_saved_video_section(
+    account_id: str,
+    saved_video: SavedTestVideo | None,
+) -> SavedTestVideo | None:
+    nonce = int(st.session_state.get(_UPLOADER_NONCE_KEY) or 0)
+    file_status_area = st.container()
+
+    if saved_video is not None:
+        video_item, _, is_short = build_context_from_saved_test_video(saved_video)
+        kind_badge = "📱 YouTube Short" if is_short else "🖥️ Standard-Video"
+        loc_part = f" • 📍 {video_item.location_name}" if video_item.location_name else ""
+
+        col_info, col_del = st.columns([3.4, 1.1], vertical_alignment="center")
+        col_info.markdown(
+            f"💾 **Gespeicherte Testdatei:** `{saved_video.filename}`  \n"
+            f"{kind_badge} • {format_resolution(video_item.width, video_item.height)} • "
+            f"{format_duration(video_item.duration_seconds)} • {format_bytes(saved_video.size_bytes)}"
+            f"{loc_part}"
+        )
+        if col_del.button(
+            "🗑️ Testdatei löschen",
+            key=f"ytbot_mgmt_delete_testfile_{account_id}",
+            width="stretch",
+        ):
+            delete_saved_test_video(account_id)
+            st.session_state.pop(_TEST_STATE_KEY, None)
+            st.rerun()
+
+        with st.expander("📁 Andere Testdatei hochladen & ersetzen"):
+            replacement = st.file_uploader(
+                "Neues Testvideo auswählen (MP4, MOV, M4V, WEBM)",
+                type=["mp4", "mov", "m4v", "webm"],
+                accept_multiple_files=False,
+                key=f"ytbot_mgmt_uploader_{account_id}_{nonce}",
+            )
+            if replacement is not None:
+                _handle_new_test_upload(
+                    replacement,
+                    account_id=account_id,
+                    status_area=file_status_area,
+                )
+        return saved_video
+
+    new_upload = st.file_uploader(
+        "Testvideo hochladen & speichern (MP4, MOV, M4V, WEBM)",
+        type=["mp4", "mov", "m4v", "webm"],
+        accept_multiple_files=False,
+        key=f"ytbot_mgmt_uploader_{account_id}_{nonce}",
+    )
+    if new_upload is not None:
+        _handle_new_test_upload(
+            new_upload,
+            account_id=account_id,
+            status_area=file_status_area,
+        )
+    return None
 
 
 def render_test_mode_view(
@@ -125,37 +262,33 @@ def render_test_mode_view(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
 ) -> None:
-    """Rendert den isolierten Testmodus für Unlisted-Short-Uploads & KI-Vergleich."""
+    """Rendert die Seite `🛠️ YT-Verwaltung` mit reinem KI-Vergleich & persistenter Testdatei."""
+    _ = repository
     channel_label = current_account.youtube_channel_title or current_account.email
     brain_ready = is_ai_brain_configured()
     gemini_ready = settings.has_gemini_configured
 
     with st.container(border=True):
-        st.subheader("🧪 KI-Testmodus (Nicht gelisteter Short-Upload)")
+        st.subheader("🛠️ YT-Verwaltung • 🧠 KI-Vergleich")
         brain_badge = "Connected" if brain_ready else "Not configured"
         gemini_badge = "Ready" if gemini_ready else "Not configured"
         st.caption(
             f"Kanal: **{channel_label}** • "
-            f"AI-Brain: `{brain_badge}` • Gemini Direct: `{gemini_badge}`"
-        )
-        st.info(
-            "Uploads aus diesem Tab erfolgen immer als **🔒 Nicht gelistet (Unlisted)** "
-            "und verändern weder Warteschlange, Google Drive noch deinen Tageszeitplan."
+            f"AI-Brain: `{brain_badge}` • Gemini Direct: `{gemini_badge}` • "
+            "Reiner KI-Vergleich ohne YouTube-Upload"
         )
 
-        uploaded_file = st.file_uploader(
-            "Test-Short auswählen (MP4, MOV, M4V, WEBM)",
-            type=["mp4", "mov", "m4v", "webm"],
-            accept_multiple_files=False,
-            key=f"ytbot_test_uploader_{current_account.account_id}",
+        saved_video = _render_saved_video_section(
+            current_account.account_id,
+            load_saved_test_video(current_account.account_id),
         )
 
-        mode_key = f"ytbot_test_mode_choice_{current_account.account_id}"
+        mode_key = f"ytbot_mgmt_mode_{current_account.account_id}"
         if st.session_state.get(mode_key) not in _MODE_OPTIONS:
             st.session_state[mode_key] = _MODE_COMPARE
 
         selected_mode = st.segmented_control(
-            "KI-Engine für Test",
+            "KI-Vergleichsmodus",
             options=list(_MODE_OPTIONS),
             selection_mode="single",
             required=True,
@@ -163,86 +296,108 @@ def render_test_mode_view(
             width="stretch",
         )
 
+        use_brain = selected_mode in {_MODE_COMPARE, _MODE_AI_BRAIN}
+        use_gemini = selected_mode in {_MODE_COMPARE, _MODE_GEMINI_DIRECT}
+
+        selected_tier = "auto"
+        selected_allow_paid: bool | None = None
         gemini_model_override = settings.gemini_model
-        if selected_mode in {_MODE_GEMINI_DIRECT, _MODE_COMPARE}:
+
+        if use_brain and use_gemini:
+            c_tier, c_budget, c_gem = st.columns(3)
+        elif use_brain:
+            c_tier, c_budget = st.columns(2)
+            c_gem = None
+        else:
+            c_tier = c_budget = None
+            c_gem = st.container()
+
+        if c_tier is not None and c_budget is not None:
+            tier_vals = [val for val, _ in _TIER_OPTIONS]
+            tier_labels = dict(_TIER_OPTIONS)
+            selected_tier = str(
+                c_tier.selectbox(
+                    "AI-Brain Tier",
+                    options=tier_vals,
+                    index=0,
+                    format_func=lambda v: tier_labels.get(v, v),
+                    key=f"ytbot_mgmt_tier_{current_account.account_id}",
+                )
+            )
+            budget_vals = [val for val, _ in _BUDGET_OPTIONS]
+            budget_labels = dict(_BUDGET_OPTIONS)
+            selected_allow_paid = c_budget.selectbox(
+                "AI-Brain Budget",
+                options=budget_vals,
+                index=0,
+                format_func=lambda v: budget_labels.get(v, str(v)),
+                key=f"ytbot_mgmt_budget_{current_account.account_id}",
+            )
+
+        if c_gem is not None:
             models = list(settings.allowed_models)
             model_idx = models.index(settings.gemini_model) if settings.gemini_model in models else 0
             gemini_model_override = str(
-                st.selectbox(
+                c_gem.selectbox(
                     "Gemini Modell (Alt)",
                     options=models,
                     index=model_idx,
-                    key=f"ytbot_test_gemini_model_{current_account.account_id}",
+                    key=f"ytbot_mgmt_gemini_model_{current_account.account_id}",
                 )
             )
 
-        file_too_large = False
-        file_sig = ""
-        if uploaded_file is not None:
-            file_size = int(getattr(uploaded_file, "size", 0) or 0)
-            file_sig = f"{current_account.account_id}:{uploaded_file.name}:{file_size}"
-            if file_size > MAX_VIDEO_FILE_SIZE_BYTES:
-                file_too_large = True
-                st.error(
-                    f"Datei zu groß ({format_bytes(file_size)} > {format_bytes(MAX_VIDEO_FILE_SIZE_BYTES)})."
-                )
-
-        run_preview_clicked = False
-        run_and_upload_clicked = False
-        compare_clicked = False
-        if selected_mode == _MODE_COMPARE:
-            compare_clicked = st.button(
-                "⚖️ Beide KIs vergleichen (ohne Upload)",
-                type="primary",
-                disabled=uploaded_file is None or file_too_large,
-                width="stretch",
-                key="ytbot_test_compare_btn",
-            )
-        else:
-            col_prev, col_up = st.columns(2, vertical_alignment="center")
-            run_preview_clicked = col_prev.button(
-                "🧪 Nur KI testen (Vorschau)",
-                disabled=uploaded_file is None or file_too_large,
-                width="stretch",
-                key="ytbot_test_preview_btn",
-            )
-            run_and_upload_clicked = col_up.button(
-                "🔒 Testen & Nicht gelistet hochladen",
-                type="primary",
-                disabled=uploaded_file is None or file_too_large,
-                width="stretch",
-                key="ytbot_test_run_upload_btn",
-            )
+        btn_label = "⚖️ KI-Vergleich starten" if selected_mode == _MODE_COMPARE else "🧪 KI-Analyse starten"
+        run_clicked = st.button(
+            btn_label,
+            type="primary",
+            disabled=saved_video is None,
+            width="stretch",
+            key="ytbot_mgmt_run_compare_btn",
+        )
 
         status_area = st.container()
 
-        if uploaded_file is not None and not file_too_large and (
-            compare_clicked or run_preview_clicked or run_and_upload_clicked
-        ):
-            with (
-                status_area,
-                st.spinner("Analysiere Testvideo mit ausgewählter KI..."),
-                tempfile.TemporaryDirectory(prefix="ytbot_test_run_") as tmp_dir,
-            ):
-                local_path, video, profile, is_short = _materialize_uploaded_video(
-                    uploaded_file, tmp_dir
-                )
-                results: dict[str, TestAIResult] = {}
-                if compare_clicked:
-                    results[TestAIEngine.AI_BRAIN.value] = run_single_ai_test(
-                        local_path,
-                        video,
-                        profile,
-                        engine=TestAIEngine.AI_BRAIN,
-                        settings=settings,
+        if run_clicked and saved_video is not None:
+            video, profile, is_short = build_context_from_saved_test_video(saved_video)
+            results: dict[str, TestAIResult] = {}
+            with status_area:
+                bar = st.progress(0.03, text="3% • Starte KI-Analyse...")
+                if selected_mode == _MODE_COMPARE:
+                    brain_est = _EXPECTED_SECONDS_BY_ENGINE.get(
+                        f"ai_brain:{selected_tier}", 26.0
                     )
-                    results[TestAIEngine.GEMINI_DIRECT.value] = run_single_ai_test(
-                        local_path,
-                        video,
-                        profile,
-                        engine=TestAIEngine.GEMINI_DIRECT,
-                        settings=settings,
-                        gemini_model_override=gemini_model_override,
+                    results[TestAIEngine.AI_BRAIN.value] = _run_engine_with_progress(
+                        bar,
+                        fn=lambda cb: run_single_ai_test(
+                            saved_video.video_path,
+                            video,
+                            profile,
+                            engine=TestAIEngine.AI_BRAIN,
+                            settings=settings,
+                            ai_brain_tier=selected_tier,
+                            ai_brain_allow_paid=selected_allow_paid,
+                            on_action=cb,
+                        ),
+                        phase_start=0.05,
+                        phase_end=0.52,
+                        expected_seconds=brain_est,
+                        label="AI-Brain (Neu)",
+                    )
+                    results[TestAIEngine.GEMINI_DIRECT.value] = _run_engine_with_progress(
+                        bar,
+                        fn=lambda cb: run_single_ai_test(
+                            saved_video.video_path,
+                            video,
+                            profile,
+                            engine=TestAIEngine.GEMINI_DIRECT,
+                            settings=settings,
+                            gemini_model_override=gemini_model_override,
+                            on_action=cb,
+                        ),
+                        phase_start=0.52,
+                        phase_end=0.98,
+                        expected_seconds=_EXPECTED_SECONDS_BY_ENGINE["gemini_direct"],
+                        label="Gemini Direkt (Alt)",
                     )
                 else:
                     target_engine = (
@@ -250,50 +405,59 @@ def render_test_mode_view(
                         if selected_mode == _MODE_AI_BRAIN
                         else TestAIEngine.GEMINI_DIRECT
                     )
-                    results[target_engine.value] = run_single_ai_test(
-                        local_path,
-                        video,
-                        profile,
-                        engine=target_engine,
-                        settings=settings,
-                        gemini_model_override=gemini_model_override,
+                    est = (
+                        _EXPECTED_SECONDS_BY_ENGINE.get(f"ai_brain:{selected_tier}", 26.0)
+                        if target_engine == TestAIEngine.AI_BRAIN
+                        else _EXPECTED_SECONDS_BY_ENGINE["gemini_direct"]
                     )
-
-                uploaded_res: UploadResult | None = None
-                if run_and_upload_clicked:
-                    only_result = next(iter(results.values()))
-                    if only_result.ok and only_result.metadata is not None:
-                        try:
-                            creds = GoogleOAuthCredentialProvider(
-                                settings,
-                                repository=repository,
-                                account_id=current_account.account_id,
-                            )
-                            uploaded_res = upload_test_short_unlisted(
-                                local_path,
-                                metadata=only_result.metadata,
-                                profile=profile,
-                                is_short=is_short,
-                                youtube_client=YouTubeUploaderClient(creds),
-                            )
-                        except BotError as exc:
-                            st.error(f"YouTube-Upload fehlgeschlagen: {exc}")
+                    lbl = (
+                        "AI-Brain (Neu)"
+                        if target_engine == TestAIEngine.AI_BRAIN
+                        else "Gemini Direkt (Alt)"
+                    )
+                    results[target_engine.value] = _run_engine_with_progress(
+                        bar,
+                        fn=lambda cb: run_single_ai_test(
+                            saved_video.video_path,
+                            video,
+                            profile,
+                            engine=target_engine,
+                            settings=settings,
+                            gemini_model_override=gemini_model_override,
+                            ai_brain_tier=selected_tier,
+                            ai_brain_allow_paid=selected_allow_paid,
+                            on_action=cb,
+                        ),
+                        phase_start=0.05,
+                        phase_end=0.98,
+                        expected_seconds=est,
+                        label=lbl,
+                    )
+                bar.progress(1.0, text="100% • KI-Analyse abgeschlossen!")
 
             st.session_state[_TEST_STATE_KEY] = {
-                "file_sig": file_sig,
+                "account_id": current_account.account_id,
+                "filename": saved_video.filename,
                 "video": video,
                 "is_short": is_short,
                 "results": results,
-                "upload_result": uploaded_res,
             }
 
-    saved = st.session_state.get(_TEST_STATE_KEY)
-    if not isinstance(saved, dict) or (file_sig and saved.get("file_sig") != file_sig):
+    saved_state = st.session_state.get(_TEST_STATE_KEY)
+    if (
+        not isinstance(saved_state, dict)
+        or saved_video is None
+        or saved_state.get("account_id") != current_account.account_id
+        or saved_state.get("filename") != saved_video.filename
+    ):
         return
 
-    video_info: VideoQueueItem = saved["video"]
-    is_short_flag = bool(saved.get("is_short"))
-    results_map: dict[str, TestAIResult] = saved.get("results") or {}
+    video_info: VideoQueueItem = saved_state["video"]
+    is_short_flag = bool(saved_state.get("is_short"))
+    results_map: dict[str, TestAIResult] = saved_state.get("results") or {}
+    ordered_results = list(results_map.values())
+    if not ordered_results:
+        return
 
     with st.container(border=True):
         kind_label = "📱 YouTube Short" if is_short_flag else "🖥️ Standard-Video"
@@ -302,69 +466,11 @@ def render_test_mode_view(
             f"{format_resolution(video_info.width, video_info.height)} • "
             f"{format_duration(video_info.duration_seconds)} • {format_bytes(video_info.size_bytes)}"
         )
-        if not is_short_flag:
-            st.warning(
-                "Hinweis: Das Video wurde nicht als Hochkant-Short (≤ 180 s) erkannt und würde "
-                "als reguläres nicht-gelistetes Video hochgeladen."
-            )
-
-        ordered_results = list(results_map.values())
         if len(ordered_results) == 2:
             c_left, c_right = st.columns(2)
             with c_left:
-                _render_result_card(ordered_results[0])
+                _render_result_card(ordered_results[0], video_info)
             with c_right:
-                _render_result_card(ordered_results[1])
-        elif len(ordered_results) == 1:
-            _render_result_card(ordered_results[0])
-
-        upload_trigger: TestAIResult | None = None
-        if uploaded_file is not None and any(r.ok for r in ordered_results):
-            if len(ordered_results) == 2:
-                b_left, b_right = st.columns(2, vertical_alignment="center")
-                if ordered_results[0].ok and b_left.button(
-                    "🔒 AI-Brain-Version (Nicht gelistet) hochladen",
-                    type="primary",
-                    width="stretch",
-                    key="ytbot_test_upload_brain_btn",
-                ):
-                    upload_trigger = ordered_results[0]
-                if ordered_results[1].ok and b_right.button(
-                    "🔒 Gemini-Direkt-Version (Nicht gelistet) hochladen",
-                    type="primary",
-                    width="stretch",
-                    key="ytbot_test_upload_gemini_btn",
-                ):
-                    upload_trigger = ordered_results[1]
-            elif ordered_results[0].ok and st.button(
-                "🔒 Dieses Ergebnis als Nicht gelistet hochladen",
-                type="primary",
-                width="stretch",
-                key="ytbot_test_upload_single_btn",
-            ):
-                upload_trigger = ordered_results[0]
-
-        upload_status_area = st.container()
-        if upload_trigger is not None:
-            new_upload = _perform_unlisted_upload(
-                uploaded_file,
-                settings=settings,
-                repository=repository,
-                account=current_account,
-                result=upload_trigger,
-                status_area=upload_status_area,
-            )
-            if new_upload is not None:
-                saved["upload_result"] = new_upload
-
-        final_upload = saved.get("upload_result")
-        if isinstance(final_upload, UploadResult):
-            upload_status_area.success(
-                f"Test-Upload als **Nicht gelistet** abgeschlossen: **{final_upload.title}**"
-            )
-            upload_status_area.link_button(
-                "▶️ Nicht gelistetes Video auf YouTube öffnen",
-                sanitize_display_url(final_upload.youtube_url),
-                type="primary",
-                width="stretch",
-            )
+                _render_result_card(ordered_results[1], video_info)
+        else:
+            _render_result_card(ordered_results[0], video_info)

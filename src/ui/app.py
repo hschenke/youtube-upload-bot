@@ -35,7 +35,7 @@ _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
 _LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
 
-_NAV_PAGES = ("🎬 Queue", "📺 Historie", "🧪 Testmodus", "⚙️ Settings")
+_NAV_PAGES = ("🎬 Queue", "📺 Historie", "🛠️ YT-Verwaltung", "⚙️ Settings")
 
 
 @st.cache_resource
@@ -119,8 +119,8 @@ def _resolve_initial_nav_page() -> None:
     target_view = next_view or query_view
     if target_view == "history":
         st.session_state[_NAV_STATE_KEY] = "📺 Historie"
-    elif target_view == "test":
-        st.session_state[_NAV_STATE_KEY] = "🧪 Testmodus"
+    elif target_view in {"manage", "test"}:
+        st.session_state[_NAV_STATE_KEY] = "🛠️ YT-Verwaltung"
     elif target_view == "settings":
         st.session_state[_NAV_STATE_KEY] = "⚙️ Settings"
     elif _NAV_STATE_KEY not in st.session_state or st.session_state[_NAV_STATE_KEY] not in _NAV_PAGES:
@@ -251,7 +251,7 @@ def run_streamlit_app() -> None:
             current_account,
             tz_name=account_settings.schedule_timezone,
         )
-    elif selected_page == "🧪 Testmodus":
+    elif selected_page == "🛠️ YT-Verwaltung":
         render_test_mode_view(account_settings, repository, current_account)
     else:
         render_settings_view(account_settings, repository, current_account, accounts)

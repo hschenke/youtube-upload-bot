@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # --- Pfade & Defaults ---
 DEFAULT_LOCAL_DB_PATH = "data/youtube_bot.db"
+DEFAULT_TEST_VIDEOS_DIR = "data/test_videos"
 DEFAULT_SETTINGS_YAML_PATH = "config/settings.yaml"
 DEFAULT_STAGING_FOLDER_NAME = "youtube-upload-bot-staging"
 

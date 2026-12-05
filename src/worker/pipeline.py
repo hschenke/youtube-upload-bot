@@ -54,23 +54,26 @@ from src.storage.repository import SqlBotRepository, utc_now_iso
 logger = logging.getLogger(__name__)
 
 _AUTO_SHORTS_PROMPT = (
-    "Analyze the uploaded vertical video (audio and visuals) and create an engaging, "
-    "concise YouTube Shorts title, a natural short description, and 4 to 6 relevant "
-    "discoverable hashtags in English. Capture the core action, mood, and setting "
-    "(e.g., beach, sea, park, trail) without clickbait or false claims. If a concrete "
+    "Analyze the uploaded vertical video (audio and visuals) and create a punchy, "
+    "scroll-stopping YouTube Shorts title (no generic openers like 'Enjoying the...' or 'Nice view of...'), "
+    "a natural short description (1-2 vivid sentences), 4 to 6 relevant discoverable hashtags, "
+    "and 8 to 12 specific lowercase search tags (including 2-3 word search phrases combining "
+    "location, activity, and scene, e.g., 'galveston ferry', 'texas coast') in English. "
+    "Capture the core action, mood, and setting without clickbait or false claims. If a concrete "
     "place name (city, island, beach, park, or landmark) is given in context or clearly "
-    "recognizable from visuals/landmarks/signs/audio, weave it naturally alongside scene "
-    "descriptors into BOTH the title and description; never invent an unidentifiable location."
+    "recognizable from visuals/landmarks/signs/audio, weave it naturally into BOTH the title "
+    "and description; never invent an unidentifiable location."
 )
 
 _AUTO_STANDARD_PROMPT = (
-    "Analyze the uploaded video (audio and visuals) and write a clear, descriptive "
-    "YouTube title, an informative 2-3 sentence description, and 4 to 8 relevant "
-    "discoverable hashtags in English without clickbait or false claims. Keep scene "
-    "descriptors (e.g., beach, sea, park), and if a concrete place name (city, island, "
-    "beach, park, or landmark) is given in context or clearly recognizable from "
-    "visuals/landmarks/signs/audio, weave it naturally into BOTH the title and "
-    "description; never invent an unidentifiable location."
+    "Analyze the uploaded video (audio and visuals) and write a vivid, descriptive "
+    "YouTube title (avoid generic openers like 'Enjoying the...' or 'Nice view of...'), "
+    "an informative 2-3 sentence description, 4 to 8 relevant discoverable hashtags, "
+    "and 8 to 12 specific lowercase search tags (including 2-3 word search phrases combining "
+    "location, activity, and scene) in English without clickbait or false claims. "
+    "If a concrete place name (city, island, beach, park, or landmark) is given in context or "
+    "clearly recognizable from visuals/landmarks/signs/audio, weave it naturally into BOTH the "
+    "title and description; never invent an unidentifiable location."
 )
 
 
