@@ -451,6 +451,81 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
     assert "Subscribe!" in meta.description
 
 
+def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ai_brain import BrainTier, BrainVideoResult
+
+    video_file = tmp_path / "detailed_short.mp4"
+    video_file.write_bytes(b"fake-short-mp4")
+
+    class _DetailedFakeBrain:
+        def __enter__(self) -> _DetailedFakeBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier=BrainTier.STANDARD, allow_paid=True)
+
+        def analyze_video_structured_with_details(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            **kwargs: object,
+        ) -> BrainVideoResult[GeneratedVideoMetadata]:
+            return BrainVideoResult(
+                parsed=GeneratedVideoMetadata(
+                    title="Galveston Ferry Crossing",
+                    description="Crossing Galveston Bay under clear Texas skies.",
+                    hashtags=["#Shorts", "#Galveston", "#Texas"],
+                    tags=["shorts", "galveston ferry", "texas bay"],
+                ),
+                model_used="gemini-3.8-flash",
+                tier=BrainTier.STANDARD,
+                budget_mode="paid",
+                thinking_level="low",
+                input_tokens=3100,
+                output_tokens=280,
+                thought_tokens=140,
+                estimated_cost_usd=0.0039,
+                latency_ms=14200,
+            )
+
+        def analyze_video_structured(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("Legacy analyze_video_structured darf hier nicht aufgerufen werden")
+
+    monkeypatch.setattr("src.ai.metadata_generator.ai_brain.connect", lambda **kw: _DetailedFakeBrain())
+
+    gen = AIBrainVideoMetadataGenerator()
+    profile = UploadProfile(
+        name="shorts",
+        display_name="YouTube Shorts",
+        orientation=VideoOrientation.PORTRAIT,
+        required_hashtags=("#Shorts",),
+    )
+    video = VideoQueueItem(
+        id="v_det_1",
+        drive_file_id="drv_det_1",
+        filename="IMG_6642.MOV",
+        location_name="Galveston, Texas",
+    )
+
+    meta = gen.generate(video_file, video, profile)
+    assert meta.title == "Galveston Ferry Crossing"
+    assert gen.last_model_used == "gemini-3.8-flash"
+    assert gen.last_usage.tier == "standard"
+    assert gen.last_usage.budget_mode == "paid"
+    assert gen.last_usage.input_tokens == 3100
+    assert gen.last_usage.output_tokens == 280
+    assert gen.last_usage.thought_tokens == 140
+    assert gen.last_usage.total_tokens == 3520
+    assert gen.last_usage.estimated_cost_usd == pytest.approx(0.0039)
+
+
 def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

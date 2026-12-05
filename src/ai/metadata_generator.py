@@ -333,20 +333,52 @@ class AIBrainVideoMetadataGenerator:
             if self._on_action is not None:
                 call_kwargs["on_action"] = self._on_action
 
-            parsed, model_used = brain.analyze_video_structured(
-                video_path,
-                prompt,
-                GeneratedVideoMetadata,
-                **call_kwargs,
-            )
-            self.last_model_used = str(model_used or "")
-            self.last_usage = self._collect_usage_stats(
-                brain,
-                model_used=self.last_model_used,
-                fallback_tier=resolved_tier,
-                fallback_budget=resolved_budget,
-                prompt_chars=prompt_chars,
-            )
+            detailed_fn = getattr(brain, "analyze_video_structured_with_details", None)
+            if callable(detailed_fn):
+                detailed = detailed_fn(
+                    video_path,
+                    prompt,
+                    GeneratedVideoMetadata,
+                    **call_kwargs,
+                )
+                parsed = detailed.parsed
+                self.last_model_used = str(getattr(detailed, "model_used", "") or "")
+                tier_obj = getattr(detailed, "tier", None)
+                eff_tier = str(getattr(tier_obj, "value", tier_obj) or resolved_tier).lower()
+                eff_budget = str(getattr(detailed, "budget_mode", "") or resolved_budget).lower()
+                in_tok = int(getattr(detailed, "input_tokens", 0) or 0)
+                out_tok = int(getattr(detailed, "output_tokens", 0) or 0)
+                thought_tok = int(getattr(detailed, "thought_tokens", 0) or 0)
+                est_cost = float(getattr(detailed, "estimated_cost_usd", 0.0) or 0.0)
+                if eff_budget == "paid" and est_cost <= 0.0 and (in_tok > 0 or out_tok > 0 or thought_tok > 0):
+                    est_cost = _estimate_gemini_cost_usd(
+                        self.last_model_used, in_tok, out_tok, thought_tok
+                    )
+                self.last_usage = MetadataUsageStats(
+                    model_used=self.last_model_used,
+                    tier=eff_tier,
+                    budget_mode=eff_budget,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    thought_tokens=thought_tok,
+                    estimated_cost_usd=est_cost,
+                    prompt_chars=prompt_chars,
+                )
+            else:
+                parsed, model_used = brain.analyze_video_structured(
+                    video_path,
+                    prompt,
+                    GeneratedVideoMetadata,
+                    **call_kwargs,
+                )
+                self.last_model_used = str(model_used or "")
+                self.last_usage = self._collect_usage_stats(
+                    brain,
+                    model_used=self.last_model_used,
+                    fallback_tier=resolved_tier,
+                    fallback_budget=resolved_budget,
+                    prompt_chars=prompt_chars,
+                )
 
         logger.info(
             "AI-Brain Video-Analyse erfolgreich (Modell: %s) für '%s'.",
