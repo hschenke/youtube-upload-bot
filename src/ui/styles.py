@@ -186,10 +186,22 @@ _APP_CSS = """
         font-weight: 600;
         text-decoration: underline;
     }
-    .ytbot-upload-danger {
-        font-size: 0.84rem;
+    .ytbot-upload-line {
+        font-size: 0.92rem;
+        line-height: 1.35;
+    }
+    .ytbot-upload-timer {
+        color: #FBBF24;
         font-weight: 600;
-        color: #F87171;
+        font-variant-numeric: tabular-nums;
+    }
+    .ytbot-upload-timer--due {
+        color: #4ADE80;
+    }
+    .ytbot-upload-danger {
+        font-size: 0.82rem;
+        font-weight: 500;
+        color: rgba(248, 113, 113, 0.72);
         margin: 0.1rem 0 0.45rem 0;
         line-height: 1.35;
     }

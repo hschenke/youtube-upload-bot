@@ -119,6 +119,7 @@ SUPPORTED_SCHEDULE_TIMEZONES: tuple[str, ...] = (
 )
 FULL_HOUR_UPLOAD_OPTIONS: tuple[str, ...] = tuple(f"{hour:02d}:00" for hour in range(24))
 DISPLAY_DATETIME_FORMAT = "%d.%m.%Y - %H:%M"
+DISPLAY_SHORT_YEAR_DATETIME_FORMAT = "%d.%m.%y - %H:%M"
 GERMAN_WEEKDAYS_SHORT: tuple[str, ...] = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
 # --- Reverse Geocoding (OpenStreetMap Nominatim) ---

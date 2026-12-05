@@ -24,6 +24,7 @@ const LOCK_CLASS = "ytbot-upload-locking";
 const FAILSAFE_TIMEOUT_MS = 30000;
 const UPLOAD_LOCK_FAILSAFE_MS = 180000;
 const MAX_LOCAL_BATCH_BYTES = 500 * 1024 * 1024;
+const COUNTDOWN_REFRESH_MS = 15000;
 
 function clearTimers() {{
     if (window.__ytbotBusyFailsafeTimer) {{
@@ -222,9 +223,49 @@ function bindUploadGuardOnce() {{
     );
 }}
 
+function formatCountdownText(targetMs) {{
+    const deltaSec = Math.floor((targetMs - Date.now()) / 1000);
+    if (deltaSec <= 0) {{
+        return "(fällig)";
+    }}
+    const totalMins = Math.ceil(deltaSec / 60);
+    const hours = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    return "(in " + String(hours).padStart(2, "0") + ":" + String(mins).padStart(2, "0") + ")";
+}}
+
+function updateUploadCountdowns() {{
+    if (document.hidden) return;
+    const nodes = document.querySelectorAll(".ytbot-upload-timer[data-ytbot-upload-ts]");
+    const nowMs = Date.now();
+    for (let i = 0; i < nodes.length; i += 1) {{
+        const node = nodes[i];
+        const targetMs = Number(node.getAttribute("data-ytbot-upload-ts"));
+        if (!Number.isFinite(targetMs)) continue;
+        const nextText = formatCountdownText(targetMs);
+        if (node.textContent !== nextText) {{
+            node.textContent = nextText;
+        }}
+        node.classList.toggle("ytbot-upload-timer--due", targetMs <= nowMs);
+    }}
+}}
+
+function bindUploadCountdownOnce() {{
+    if (window.__ytbotUploadCountdownBound) return;
+    window.__ytbotUploadCountdownBound = true;
+    setInterval(updateUploadCountdowns, COUNTDOWN_REFRESH_MS);
+    document.addEventListener("visibilitychange", () => {{
+        if (!document.hidden) {{
+            updateUploadCountdowns();
+        }}
+    }});
+}}
+
 export default function(component) {{
     bindClickListenerOnce();
     bindUploadGuardOnce();
+    bindUploadCountdownOnce();
+    updateUploadCountdowns();
     const data = component && component.data;
     if (!data || data.op !== "sync") return;
     if (data.nonce !== window.__ytbotLastReleaseNonce) {{

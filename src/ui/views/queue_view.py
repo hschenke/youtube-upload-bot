@@ -44,7 +44,7 @@ from src.ui.formatters import (
     format_iso_date_with_weekday,
     format_recorded_at,
     format_resolution,
-    format_scheduled_upload_label,
+    format_scheduled_upload_parts,
     format_status_badge,
 )
 from src.ui.state import invalidate_app_cache
@@ -648,12 +648,26 @@ def _render_queue_item_card(
                 f"{loc_part}"
             )
             if settings.auto_upload_enabled:
-                upload_str = format_scheduled_upload_label(
+                upload_base, upload_countdown = format_scheduled_upload_parts(
                     scheduled_dt,
                     tz_name=settings.schedule_timezone,
                 )
-                u_txt, u_btn = st.columns([2.0, 1.3], vertical_alignment="center")
-                u_txt.markdown(f"⏰ Upload: **{upload_str}**")
+                u_txt, u_btn = st.columns([2.2, 1.1], vertical_alignment="center")
+                if upload_countdown is not None:
+                    upload_ts_ms = int(scheduled_dt.timestamp() * 1000)
+                    due_cls = " ytbot-upload-timer--due" if upload_countdown == "fällig" else ""
+                    timer_html = (
+                        f' <span class="ytbot-upload-timer{due_cls}" '
+                        f'data-ytbot-upload-ts="{upload_ts_ms}">'
+                        f"({html.escape(upload_countdown)})</span>"
+                    )
+                else:
+                    timer_html = ""
+                u_txt.markdown(
+                    f'<div class="ytbot-upload-line">⏰ Up: <strong>{html.escape(upload_base)}</strong>'
+                    f"{timer_html}</div>",
+                    unsafe_allow_html=True,
+                )
                 if u_btn.button(
                     "⏭️ Tag überspringen",
                     key=f"q_skipday_{video.id}",

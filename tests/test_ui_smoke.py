@@ -51,7 +51,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
             tz_name="Europe/Berlin",
             now_utc=datetime(2026, 12, 4, 13, 45, tzinfo=UTC),
         )
-        == "Heute - 16:00 (in 1 Std. 15 Min.)"
+        == "Heute, Fr, 04.12.26 - 16:00 (in 01:15)"
     )
     assert (
         formatters.format_scheduled_upload_label(
@@ -59,7 +59,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
             tz_name="Europe/Berlin",
             now_utc=datetime(2026, 12, 4, 14, 30, tzinfo=UTC),
         )
-        == "Heute - 16:00 (in 30 Min.)"
+        == "Heute, Fr, 04.12.26 - 16:00 (in 00:30)"
     )
     assert (
         formatters.format_scheduled_upload_label(
@@ -67,7 +67,7 @@ def test_ui_modules_and_formatters_smoke() -> None:
             tz_name="Europe/Berlin",
             now_utc=datetime(2026, 12, 4, 15, 5, tzinfo=UTC),
         )
-        == "Heute - 16:00 (fällig)"
+        == "Heute, Fr, 04.12.26 - 16:00 (fällig)"
     )
     assert (
         formatters.format_scheduled_upload_label(
@@ -75,8 +75,31 @@ def test_ui_modules_and_formatters_smoke() -> None:
             tz_name="Europe/Berlin",
             now_utc=datetime(2026, 12, 4, 13, 0, tzinfo=UTC),
         )
-        == "Sa, 05.12.2026 - 16:00"
+        == "Morgen, Sa, 05.12.26 - 16:00"
     )
+    assert (
+        formatters.format_scheduled_upload_label(
+            datetime(2026, 12, 6, 16, 0, tzinfo=berlin),
+            tz_name="Europe/Berlin",
+            now_utc=datetime(2026, 12, 4, 13, 0, tzinfo=UTC),
+        )
+        == "So, 06.12.26 - 16:00"
+    )
+    assert formatters.format_scheduled_upload_parts(
+        datetime(2026, 12, 4, 16, 0, tzinfo=berlin),
+        tz_name="Europe/Berlin",
+        now_utc=datetime(2026, 12, 4, 13, 45, tzinfo=UTC),
+    ) == ("Heute, Fr, 04.12.26 - 16:00", "in 01:15")
+    assert formatters.format_scheduled_upload_parts(
+        datetime(2026, 12, 5, 16, 0, tzinfo=berlin),
+        tz_name="Europe/Berlin",
+        now_utc=datetime(2026, 12, 4, 13, 0, tzinfo=UTC),
+    ) == ("Morgen, Sa, 05.12.26 - 16:00", None)
+    assert formatters.format_scheduled_upload_parts(
+        datetime(2026, 12, 6, 16, 0, tzinfo=berlin),
+        tz_name="Europe/Berlin",
+        now_utc=datetime(2026, 12, 4, 13, 0, tzinfo=UTC),
+    ) == ("So, 06.12.26 - 16:00", None)
     assert formatters.format_recorded_at(None) == "unbekannt"
     assert formatters.decode_thumbnail_bytes(None) is None
     assert "Hochgeladen" in formatters.format_status_badge(VideoQueueStatus.UPLOADED)
@@ -97,7 +120,9 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert callable(busy_overlay.sync_busy_overlay)
     assert "ytbot-busy-overlay" in styles._APP_CSS
     assert "ytbot-upload-locking" in styles._APP_CSS
+    assert "ytbot-upload-timer" in styles._APP_CSS
     assert "st-key-ytbot_pc_files_" in busy_overlay._BUSY_OVERLAY_JS
+    assert "data-ytbot-upload-ts" in busy_overlay._BUSY_OVERLAY_JS
     assert "sync_busy_overlay()" in Path("src/ui/app.py").read_text(encoding="utf-8")
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
@@ -279,6 +304,7 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
     assert any("#1 - next" in md.value for md in app.markdown)
+    assert any("⏰ Up:" in md.value for md in app.markdown)
     assert queue_view._SOURCE_LOCAL == "📁 Lokal"
     assert app.session_state["ytbot_queue_import_source"] == "📁 Lokal"
     assert any("drive.google.com" in md.value for md in app.markdown)

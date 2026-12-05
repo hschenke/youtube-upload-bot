@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from src.config.constants import (
     DEFAULT_SCHEDULE_TIMEZONE,
     DISPLAY_DATETIME_FORMAT,
+    DISPLAY_SHORT_YEAR_DATETIME_FORMAT,
     GERMAN_WEEKDAYS_SHORT,
 )
 from src.domain.enums import RunStatus, VideoQueueStatus
@@ -86,13 +87,13 @@ def format_iso_date_with_weekday(iso_date: str) -> str:
     return f"{GERMAN_WEEKDAYS_SHORT[parsed.weekday()]}, {parsed.strftime('%d.%m.%Y')}"
 
 
-def format_scheduled_upload_label(
+def format_scheduled_upload_parts(
     scheduled_dt: datetime,
     *,
     tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
     now_utc: datetime | None = None,
-) -> str:
-    """Formatiert den geplanten Upload-Zeitpunkt; heute mit `Heute - HH:MM (in X Std. Y Min.)`."""
+) -> tuple[str, str | None]:
+    """Liefert Basis-Text und optionalen Countdown-Text für den geplanten Upload-Zeitpunkt."""
     tz_obj, _ = resolve_schedule_timezone(tz_name)
     scheduled_local = (
         scheduled_dt.astimezone(tz_obj)
@@ -104,23 +105,40 @@ def format_scheduled_upload_label(
         current = current.replace(tzinfo=UTC)
     now_local = current.astimezone(tz_obj)
 
-    if scheduled_local.date() != now_local.date():
-        return format_datetime_display(scheduled_dt, tz_name=tz_name, include_weekday=True)
+    weekday = GERMAN_WEEKDAYS_SHORT[scheduled_local.weekday()]
+    date_time = scheduled_local.strftime(DISPLAY_SHORT_YEAR_DATETIME_FORMAT)
+    day_diff = (scheduled_local.date() - now_local.date()).days
 
-    time_str = scheduled_local.strftime("%H:%M")
-    delta_sec = int((scheduled_local - now_local).total_seconds())
-    if delta_sec <= 0:
-        return f"Heute - {time_str} (fällig)"
+    if day_diff == 0:
+        base = f"Heute, {weekday}, {date_time}"
+        delta_sec = int((scheduled_local - now_local).total_seconds())
+        if delta_sec <= 0:
+            return base, "fällig"
+        total_mins = (delta_sec + 59) // 60
+        hours, mins = divmod(total_mins, 60)
+        return base, f"in {hours:02d}:{mins:02d}"
 
-    total_mins = (delta_sec + 59) // 60
-    hours, mins = divmod(total_mins, 60)
-    if hours > 0 and mins > 0:
-        countdown = f"in {hours} Std. {mins} Min."
-    elif hours > 0:
-        countdown = f"in {hours} Std."
-    else:
-        countdown = f"in {mins} Min."
-    return f"Heute - {time_str} ({countdown})"
+    if day_diff == 1:
+        return f"Morgen, {weekday}, {date_time}", None
+
+    return f"{weekday}, {date_time}", None
+
+
+def format_scheduled_upload_label(
+    scheduled_dt: datetime,
+    *,
+    tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
+    now_utc: datetime | None = None,
+) -> str:
+    """Formatiert den geplanten Upload-Zeitpunkt; heute mit `Heute, Wt, dd.mm.yy - hh:mm (in hh:mm)`."""
+    base, countdown = format_scheduled_upload_parts(
+        scheduled_dt,
+        tz_name=tz_name,
+        now_utc=now_utc,
+    )
+    if countdown is not None:
+        return f"{base} ({countdown})"
+    return base
 
 
 def format_recorded_at(
