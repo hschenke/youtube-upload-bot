@@ -56,8 +56,9 @@ logger = logging.getLogger(__name__)
 _AUTO_SHORTS_PROMPT = (
     "Analyze the uploaded vertical video (audio and visuals) and create a punchy, "
     "scroll-stopping YouTube Shorts title (no generic openers like 'Enjoying the...' or 'Nice view of...'), "
-    "a natural short description (1-2 vivid sentences), 4 to 6 relevant discoverable hashtags, "
-    "and 8 to 12 specific lowercase search tags (including 2-3 word search phrases combining "
+    "a natural short description (1-2 vivid sentences), 3 to 5 relevant discoverable hashtags "
+    "(no generic spam tags like #viral, #fyp, or #trending), "
+    "and 5 to 8 specific lowercase search tags (including 2-3 word search phrases combining "
     "location, activity, and scene, e.g., 'galveston ferry', 'texas coast') in English. "
     "Capture the core action, mood, and setting without clickbait or false claims. If a concrete "
     "place name (city, island, beach, park, or landmark) is given in context or clearly "
@@ -68,8 +69,9 @@ _AUTO_SHORTS_PROMPT = (
 _AUTO_STANDARD_PROMPT = (
     "Analyze the uploaded video (audio and visuals) and write a vivid, descriptive "
     "YouTube title (avoid generic openers like 'Enjoying the...' or 'Nice view of...'), "
-    "an informative 2-3 sentence description, 4 to 8 relevant discoverable hashtags, "
-    "and 8 to 12 specific lowercase search tags (including 2-3 word search phrases combining "
+    "an informative 2-3 sentence description, 3 to 5 relevant discoverable hashtags "
+    "(no generic spam tags like #viral, #fyp, or #trending), "
+    "and 5 to 8 specific lowercase search tags (including 2-3 word search phrases combining "
     "location, activity, and scene) in English without clickbait or false claims. "
     "If a concrete place name (city, island, beach, park, or landmark) is given in context or "
     "clearly recognizable from visuals/landmarks/signs/audio, weave it naturally into BOTH the "
