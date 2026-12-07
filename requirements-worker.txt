@@ -8,4 +8,4 @@ requests>=2.32.3
 pyyaml>=6.0.2
 python-dotenv>=1.0.1
 tzdata>=2024.1
-git+https://github.com/hschenke/bot-dashboard.git@main
+git+https://github.com/hschenke/bot-dashboard.git@main  # ai_brain v0.36.2

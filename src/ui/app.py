@@ -34,8 +34,22 @@ _OAUTH_NEXT_VIEW_KEY = "ytbot_oauth_next_view"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
 _LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
+_LAST_QUERY_VIEW_KEY = "ytbot_last_query_view"
 
 _NAV_PAGES = ("🎬 Queue", "📺 Historie", "🛠️ YT-Verwaltung", "⚙️ Settings")
+_VIEW_TO_PAGE: dict[str, str] = {
+    "queue": "🎬 Queue",
+    "history": "📺 Historie",
+    "manage": "🛠️ YT-Verwaltung",
+    "test": "🛠️ YT-Verwaltung",
+    "settings": "⚙️ Settings",
+}
+_PAGE_TO_VIEW: dict[str, str] = {
+    "🎬 Queue": "queue",
+    "📺 Historie": "history",
+    "🛠️ YT-Verwaltung": "manage",
+    "⚙️ Settings": "settings",
+}
 
 
 @st.cache_resource
@@ -114,16 +128,27 @@ def _handle_google_oauth_callback(settings: AppSettings, repository: SqlBotRepos
 
 
 def _resolve_initial_nav_page() -> None:
-    next_view = str(st.session_state.pop(_OAUTH_NEXT_VIEW_KEY, "") or "").strip()
-    query_view = str(st.query_params.get("view", "")).strip()
-    target_view = next_view or query_view
-    if target_view == "history":
-        st.session_state[_NAV_STATE_KEY] = "📺 Historie"
-    elif target_view in {"manage", "test"}:
-        st.session_state[_NAV_STATE_KEY] = "🛠️ YT-Verwaltung"
-    elif target_view == "settings":
-        st.session_state[_NAV_STATE_KEY] = "⚙️ Settings"
-    elif _NAV_STATE_KEY not in st.session_state or st.session_state[_NAV_STATE_KEY] not in _NAV_PAGES:
+    next_view = str(st.session_state.pop(_OAUTH_NEXT_VIEW_KEY, "") or "").strip().lower()
+    query_view = str(st.query_params.get("view", "")).strip().lower()
+    last_query_view = str(st.session_state.get(_LAST_QUERY_VIEW_KEY, "")).strip().lower()
+
+    if next_view in _VIEW_TO_PAGE:
+        page = _VIEW_TO_PAGE[next_view]
+        desired_view = _PAGE_TO_VIEW[page]
+        st.session_state[_NAV_STATE_KEY] = page
+        if query_view != desired_view:
+            st.query_params["view"] = desired_view
+        st.session_state[_LAST_QUERY_VIEW_KEY] = desired_view
+        return
+
+    nav_missing = (
+        _NAV_STATE_KEY not in st.session_state
+        or st.session_state[_NAV_STATE_KEY] not in _NAV_PAGES
+    )
+    query_changed_externally = bool(query_view) and query_view != last_query_view
+    if (nav_missing or query_changed_externally) and query_view in _VIEW_TO_PAGE:
+        st.session_state[_NAV_STATE_KEY] = _VIEW_TO_PAGE[query_view]
+    elif nav_missing:
         st.session_state[_NAV_STATE_KEY] = "🎬 Queue"
 
 
@@ -192,7 +217,12 @@ def _render_top_shell(
         width="stretch",
         key=_NAV_STATE_KEY,
     )
-    return str(selected_page or "🎬 Queue")
+    resolved_page = str(selected_page or "🎬 Queue")
+    desired_view = _PAGE_TO_VIEW.get(resolved_page, "queue")
+    if str(st.query_params.get("view", "")).strip().lower() != desired_view:
+        st.query_params["view"] = desired_view
+    st.session_state[_LAST_QUERY_VIEW_KEY] = desired_view
+    return resolved_page
 
 
 def run_streamlit_app() -> None:

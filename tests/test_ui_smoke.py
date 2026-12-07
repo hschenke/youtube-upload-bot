@@ -370,6 +370,40 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert any("Google-Konten" in s.value for s in app.subheader)
     assert any("Test-E-Mail" in b.label for b in app.button)
     assert any(sb.label == "Upload-Uhrzeit" for sb in app.selectbox)
+    assert app.query_params["view"] == "settings"
+
+    # Tab-Wechsel über Top-Navigation (segmented_control) synchronisiert ?view=... für F5-Refresh
+    nav_ctrl = app.segmented_control(key="ytbot_nav_tabs")
+    nav_ctrl.set_value("📺 Historie")
+    app.run(timeout=15)
+    assert not app.exception
+    assert app.query_params["view"] == "history"
+    assert any("Hochgeladene Videos" in s.value for s in app.subheader)
+
+    nav_ctrl = app.segmented_control(key="ytbot_nav_tabs")
+    nav_ctrl.set_value("🛠️ YT-Verwaltung")
+    app.run(timeout=15)
+    assert not app.exception
+    assert app.query_params["view"] == "manage"
+    assert any("YT-Verwaltung" in s.value for s in app.subheader)
+
+    nav_ctrl = app.segmented_control(key="ytbot_nav_tabs")
+    nav_ctrl.set_value("⚙️ Settings")
+    app.run(timeout=15)
+    assert not app.exception
+    assert app.query_params["view"] == "settings"
+    assert any("Google-Konten" in s.value for s in app.subheader)
+
+    # Simulierter F5-Browser-Refresh (frische AppTest-Instanz mit ?view=settings) bleibt auf Settings
+    f5_app = AppTest.from_function(_run_authenticated)
+    f5_app.session_state["ytbot_logged_in_account_id"] = "acc_ui_1"
+    f5_app.query_params["view"] = "settings"
+    f5_app.run(timeout=15)
+    assert not f5_app.exception
+    assert f5_app.query_params["view"] == "settings"
+    assert f5_app.segmented_control(key="ytbot_nav_tabs").value == "⚙️ Settings"
+    assert any("Google-Konten" in s.value for s in f5_app.subheader)
+    assert not any("Warteschlange" in s.value for s in f5_app.subheader)
     ui_app._get_shared_repository.clear()
 
 
