@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from src.config.constants import (
     DEFAULT_QUERY_LIMIT,
     DRIVE_WEB_URL_TEMPLATE,
+    HISTORY_UPLOADED_DISPLAY_LIMIT,
     OAUTH_STATE_TTL_SECONDS,
     RESEND_API_KEY_PURPOSE,
     WEB_SESSION_TTL_SECONDS,
@@ -609,6 +610,111 @@ class SqlBotRepository:
             params,
         )
         return [row_to_video_queue_item(row) for row in res.rows]
+
+    def get_queue_snapshot(
+        self,
+        *,
+        account_id: str,
+        queued_limit: int = DEFAULT_QUERY_LIMIT,
+        inactive_limit: int = 50,
+    ) -> tuple[list[VideoQueueItem], list[VideoQueueItem], list[VideoQueueItem]]:
+        """Lädt Queue, fehlgeschlagene und übersprungene Videos gebündelt in einem DB-Batch."""
+        clean_acct = (account_id or "").strip()
+        results = self._executor.execute_batch(
+            [
+                (
+                    """
+                    SELECT * FROM video_queue
+                    WHERE status = ? AND account_id = ?
+                    ORDER BY CASE WHEN queue_order IS NULL THEN 1 ELSE 0 END ASC,
+                        queue_order ASC, COALESCE(recorded_at, imported_at) ASC, filename ASC, id ASC
+                    LIMIT ?
+                    """,
+                    (VideoQueueStatus.QUEUED.value, clean_acct, int(queued_limit)),
+                ),
+                (
+                    """
+                    SELECT * FROM video_queue
+                    WHERE status = ? AND account_id = ?
+                    ORDER BY imported_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (VideoQueueStatus.FAILED.value, clean_acct, int(inactive_limit)),
+                ),
+                (
+                    """
+                    SELECT * FROM video_queue
+                    WHERE status = ? AND account_id = ?
+                    ORDER BY imported_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (VideoQueueStatus.SKIPPED.value, clean_acct, int(inactive_limit)),
+                ),
+            ]
+        )
+        queued = [row_to_video_queue_item(row) for row in results[0].rows]
+        failed = [row_to_video_queue_item(row) for row in results[1].rows]
+        skipped = [row_to_video_queue_item(row) for row in results[2].rows]
+        return queued, failed, skipped
+
+    def get_history_snapshot(
+        self,
+        *,
+        account_id: str,
+        uploaded_limit: int = HISTORY_UPLOADED_DISPLAY_LIMIT,
+        runs_limit: int = 30,
+    ) -> tuple[int, list[VideoQueueItem], list[UploadRunRecord]]:
+        """Lädt Upload-Gesamtzahl, Historien-Videos und letzte Läufe in einem DB-Batch."""
+        clean_acct = (account_id or "").strip()
+        results = self._executor.execute_batch(
+            [
+                (
+                    "SELECT COUNT(*) AS cnt FROM video_queue WHERE status = ? AND account_id = ?",
+                    (VideoQueueStatus.UPLOADED.value, clean_acct),
+                ),
+                (
+                    """
+                    SELECT * FROM video_queue
+                    WHERE status = ? AND account_id = ?
+                    ORDER BY COALESCE(uploaded_at, updated_at, imported_at) DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (VideoQueueStatus.UPLOADED.value, clean_acct, int(uploaded_limit)),
+                ),
+                (
+                    "SELECT * FROM upload_runs WHERE account_id = ? ORDER BY started_at DESC LIMIT ?",
+                    (clean_acct, int(runs_limit)),
+                ),
+            ]
+        )
+        total_uploaded = int(results[0].rows[0]["cnt"]) if results[0].rows else 0
+        uploaded_items = [row_to_video_queue_item(row) for row in results[1].rows]
+        runs = [row_to_upload_run(row) for row in results[2].rows]
+        return total_uploaded, uploaded_items, runs
+
+    def get_upload_watch_state(self, *, account_id: str) -> tuple[str | None, int]:
+        """Liest `last_auto_upload_date` und aktuelle Queue-Größe in einem DB-Batch."""
+        clean_acct = (account_id or "").strip()
+        setting_key = f"acct:{clean_acct}:last_auto_upload_date"
+        results = self._executor.execute_batch(
+            [
+                (
+                    "SELECT value FROM app_settings WHERE key = ? LIMIT 1",
+                    (setting_key,),
+                ),
+                (
+                    "SELECT COUNT(*) AS cnt FROM video_queue WHERE status = ? AND account_id = ?",
+                    (VideoQueueStatus.QUEUED.value, clean_acct),
+                ),
+            ]
+        )
+        last_date = (
+            str(results[0].rows[0]["value"]).strip() or None
+            if results[0].rows
+            else None
+        )
+        queued_count = int(results[1].rows[0]["cnt"]) if results[1].rows else 0
+        return last_date, queued_count
 
     def claim_video_for_upload(self, video_id: str, profile_name: str) -> bool:
         """Setzt Status atomar auf `uploading`, falls das Video noch `queued` ist."""

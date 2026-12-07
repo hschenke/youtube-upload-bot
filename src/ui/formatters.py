@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from datetime import UTC, date, datetime
+from functools import lru_cache
 
 from src.config.constants import (
     DEFAULT_SCHEDULE_TIMEZONE,
@@ -159,6 +160,40 @@ def decode_thumbnail_bytes(thumbnail_b64: str | None) -> bytes | None:
         return base64.b64decode(raw, validate=True)
     except Exception:
         return None
+
+
+@lru_cache(maxsize=256)
+def normalize_thumbnail_data_uri(thumbnail_b64: str | None) -> str | None:
+    """Validiert Base64-Thumbnails einmalig und liefert eine direkt einbettbare Data-URI."""
+    raw = (thumbnail_b64 or "").strip()
+    if not raw:
+        return None
+    try:
+        base64.b64decode(raw, validate=True)
+    except Exception:
+        return None
+    return f"data:image/jpeg;base64,{raw}"
+
+
+def format_view_count(views: int | None) -> str:
+    """Formatiert YouTube-Aufrufzahlen kompakt und deutschsprachig."""
+    if views is None or views < 0:
+        return "–"
+    if views == 0:
+        return "0 Aufrufe"
+    if views == 1:
+        return "1 Aufruf"
+    if views < 10_000:
+        return f"{views:,}".replace(",", ".") + " Aufrufe"
+    if views < 1_000_000:
+        compact = f"{views / 1_000:.1f}".replace(".", ",")
+        if compact.endswith(",0"):
+            compact = compact[:-2]
+        return f"{compact} Tsd. Aufrufe"
+    compact = f"{views / 1_000_000:.1f}".replace(".", ",")
+    if compact.endswith(",0"):
+        compact = compact[:-2]
+    return f"{compact} Mio. Aufrufe"
 
 
 def format_status_badge(status: VideoQueueStatus) -> str:

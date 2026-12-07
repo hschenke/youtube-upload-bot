@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 from dataclasses import replace
+from typing import Any
 
 import streamlit as st
 
@@ -32,7 +33,13 @@ from src.notifications.email_channel import EmailNotificationChannel
 from src.security.google_oauth import GoogleWebOAuthFlow
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
-from src.ui.state import invalidate_app_cache
+from src.ui.state import (
+    get_cached_has_resend_key,
+    invalidate_ai_brain_policy_cache,
+    invalidate_app_cache,
+    peek_cached_ai_brain_policy,
+    store_cached_ai_brain_policy,
+)
 from src.worker.schedule import normalize_full_hour_time
 
 _DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
@@ -132,26 +139,28 @@ def _render_google_accounts_section(
             st.error(str(exc))
 
 
-def _render_ai_brain_section(
+def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
+    """Liest die AI-Brain-Policy mit sauberem Fehler-Fallback."""
+    try:
+        with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+            policy = brain.get_app_policy()
+            backend_name = str(getattr(brain, "backend_name", "") or "Cloud")
+            return policy, backend_name, ""
+    except (BrainError, Exception) as exc:
+        return None, "", type(exc).__name__
+
+
+def _render_ai_brain_section_body(
     settings: AppSettings,
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
+    *,
+    policy: Any,
+    backend_name: str,
+    connect_error: str,
 ) -> None:
-    if not is_ai_brain_configured() or ai_brain is None or BrainTier is None or AppBrainPolicy is None:
-        return
-
     with st.container(border=True):
         st.subheader("🧠 AI-Brain")
-
-        policy = None
-        backend_name = ""
-        connect_error = ""
-        try:
-            with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
-                policy = brain.get_app_policy()
-                backend_name = str(getattr(brain, "backend_name", "") or "Cloud")
-        except (BrainError, Exception) as exc:
-            connect_error = type(exc).__name__
 
         if policy is not None:
             tier_badge = _TIER_LABELS.get(str(policy.llm_tier.value).lower(), str(policy.llm_tier.value))
@@ -212,12 +221,14 @@ def _render_ai_brain_section(
                             )
                         )
                 except (BrainError, Exception) as exc:
+                    invalidate_ai_brain_policy_cache()
                     invalidate_app_cache()
                     brain_status.error(
                         f"Toggle gespeichert, aber AI-Brain-Policy fehlgeschlagen ({type(exc).__name__})."
                     )
                     return
 
+            invalidate_ai_brain_policy_cache()
             invalidate_app_cache()
             st.session_state[_SETTINGS_FLASH_KEY] = ("success", "AI-Brain-Einstellungen gespeichert.")
             st.rerun()
@@ -229,7 +240,7 @@ def _render_runtime_settings_section(
     current_account: GoogleAccountRecord,
 ) -> None:
     channel_title = current_account.youtube_channel_title or current_account.email
-    has_own_resend_key = repository.has_account_resend_api_key(current_account.account_id)
+    has_own_resend_key = get_cached_has_resend_key(repository, current_account.account_id)
     ai_brain_active = is_ai_brain_configured() and settings.use_ai_brain
 
     with st.container(border=True):
@@ -379,5 +390,42 @@ def render_settings_view(
         else:
             st.error(msg)
     _render_google_accounts_section(settings, repository, current_account, accounts)
-    _render_ai_brain_section(settings, repository, current_account)
+
+    ai_brain_available = (
+        is_ai_brain_configured()
+        and ai_brain is not None
+        and BrainTier is not None
+        and AppBrainPolicy is not None
+    )
+    ai_brain_slot: Any = None
+    if ai_brain_available:
+        policy, backend_name, connect_error, policy_hit = peek_cached_ai_brain_policy()
+        if policy_hit:
+            _render_ai_brain_section_body(
+                settings,
+                repository,
+                current_account,
+                policy=policy,
+                backend_name=backend_name,
+                connect_error=connect_error,
+            )
+        else:
+            ai_brain_slot = st.empty()
+            with ai_brain_slot.container(border=True):
+                st.subheader("🧠 AI-Brain")
+                st.caption("Lade AI-Brain-Status...")
+
     _render_runtime_settings_section(settings, repository, current_account)
+
+    if ai_brain_slot is not None:
+        policy, backend_name, connect_error = _fetch_ai_brain_policy()
+        store_cached_ai_brain_policy(policy, backend_name, connect_error)
+        with ai_brain_slot.container():
+            _render_ai_brain_section_body(
+                settings,
+                repository,
+                current_account,
+                policy=policy,
+                backend_name=backend_name,
+                connect_error=connect_error,
+            )

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from src.config.constants import (
     YOUTUBE_MAX_TAG_CHARS,
     YOUTUBE_SHORTS_URL_TEMPLATE,
     YOUTUBE_UPLOAD_MAX_RETRIES,
+    YOUTUBE_VIDEOS_LIST_MAX_IDS,
     YOUTUBE_WATCH_URL_TEMPLATE,
 )
 from src.domain.enums import PrivacyStatus
@@ -86,6 +88,46 @@ class YouTubeUploaderClient:
             }
         except HttpError as exc:
             raise YouTubeUploadError(f"YouTube-Kanalabruf fehlgeschlagen: {exc}") from exc
+
+    def get_video_view_counts(self, video_ids: Sequence[str]) -> dict[str, int]:
+        """Ruft aktuelle Aufrufzahlen gebündelt über `videos.list(part='statistics')` ab."""
+        unique_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in video_ids:
+            clean_id = (raw_id or "").strip()
+            if clean_id and clean_id not in seen:
+                seen.add(clean_id)
+                unique_ids.append(clean_id)
+
+        if not unique_ids:
+            return {}
+
+        service = self._get_service()
+        counts: dict[str, int] = {}
+        try:
+            for offset in range(0, len(unique_ids), YOUTUBE_VIDEOS_LIST_MAX_IDS):
+                chunk = unique_ids[offset : offset + YOUTUBE_VIDEOS_LIST_MAX_IDS]
+                res = (
+                    service.videos()
+                    .list(
+                        part="statistics",
+                        id=",".join(chunk),
+                        fields="items(id,statistics/viewCount)",
+                    )
+                    .execute()
+                )
+                for item in res.get("items") or []:
+                    vid = str(item.get("id") or "").strip()
+                    raw_views = (item.get("statistics") or {}).get("viewCount")
+                    if not vid or raw_views is None:
+                        continue
+                    try:
+                        counts[vid] = int(raw_views)
+                    except (TypeError, ValueError):
+                        continue
+        except HttpError as exc:
+            raise YouTubeUploadError(f"YouTube-Aufrufzahlen konnten nicht geladen werden: {exc}") from exc
+        return counts
 
     def upload_video(
         self,

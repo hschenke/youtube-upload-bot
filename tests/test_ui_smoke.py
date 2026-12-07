@@ -102,8 +102,27 @@ def test_ui_modules_and_formatters_smoke() -> None:
     ) == ("So, 06.12.26 - 16:00", None)
     assert formatters.format_recorded_at(None) == "unbekannt"
     assert formatters.decode_thumbnail_bytes(None) is None
+    assert formatters.normalize_thumbnail_data_uri(None) is None
+    assert formatters.normalize_thumbnail_data_uri("not-base64!") is None
+    assert formatters.format_view_count(None) == "–"
+    assert formatters.format_view_count(0) == "0 Aufrufe"
+    assert formatters.format_view_count(1) == "1 Aufruf"
+    assert formatters.format_view_count(1520) == "1.520 Aufrufe"
+    assert formatters.format_view_count(10000) == "10 Tsd. Aufrufe"
+    assert formatters.format_view_count(12400) == "12,4 Tsd. Aufrufe"
+    assert formatters.format_view_count(1500000) == "1,5 Mio. Aufrufe"
     assert "Hochgeladen" in formatters.format_status_badge(VideoQueueStatus.UPLOADED)
     assert "Erfolg" in formatters.format_run_status_badge(RunStatus.SUCCESS)
+
+    state.invalidate_youtube_views_cache()
+    assert state.peek_cached_youtube_views("acc_c", ["v1"]) == (None, False)
+    state.store_cached_youtube_views("acc_c", ["v1", "v2"], {"v1": 42})
+    assert state.peek_cached_youtube_views("acc_c", ["v1", "v2"]) == ({"v1": 42}, True)
+    state.invalidate_youtube_views_cache("acc_c")
+    assert state.peek_cached_youtube_views("acc_c", ["v1"]) == (None, False)
+    state.store_cached_youtube_views("acc_c", ["v1"], {}, is_error=True)
+    assert state.peek_cached_youtube_views("acc_c", ["v1"]) == ({}, True)
+    state.invalidate_youtube_views_cache()
 
     assert callable(ui_app.run_streamlit_app)
     assert callable(auth_view.enforce_google_authentication)
@@ -351,6 +370,15 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert any("12.12.2026 - 15:00" in md.value and "01.08.2026 - 12:00" in md.value for md in app.markdown)
     assert any("UI Clip Title 12" in md.value for md in app.markdown)
     assert not any("UI Clip Title 1<" in md.value or ">UI Clip Title 2<" in md.value for md in app.markdown)
+    assert any(
+        'class="ytbot-hist-thumb-link"' in md.value
+        and 'href="https://youtube.com/shorts/yt_ui_12"' in md.value
+        and 'target="_blank"' in md.value
+        for md in app.markdown
+    )
+    assert not any("▶️ YouTube" in getattr(b, "label", "") for b in app.button)
+    assert len(app.dataframe) == 1
+    assert "Zusammenfassung" not in list(app.dataframe[0].value.columns)
 
     app.query_params["view"] = "manage"
     app.run(timeout=15)
@@ -504,4 +532,120 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
         assert reloaded.use_ai_brain is False
     finally:
         check_repo.close()
+    ui_app._get_shared_repository.clear()
+
+
+def test_history_view_lazy_views_and_15min_cache_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "history_views.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc = GoogleAccountRecord(
+            account_id="acc_hist_views",
+            email="views@example.com",
+            display_name="Views User",
+            youtube_channel_id="ch_views",
+            youtube_channel_title="Views Channel",
+            encrypted_refresh_token="enc_views",
+        )
+        repo.upsert_google_account(acc, set_active=True)
+        for idx in (1, 2):
+            item = repo.upsert_staged_video(
+                DriveVideoFile(
+                    drive_file_id=f"drv_hv_{idx}",
+                    filename=f"hv_{idx}.mp4",
+                    mime_type="video/mp4",
+                    size_bytes=2048,
+                    width=1080,
+                    height=1920,
+                    duration_seconds=18.0,
+                ),
+                account_id=acc.account_id,
+            )
+            repo.mark_video_uploaded(
+                item.id,
+                profile_name="shorts",
+                youtube_video_id=f"yt_hv_{idx}",
+                youtube_url=f"https://youtube.com/shorts/yt_hv_{idx}",
+                generated_title=f"View Clip {idx}",
+                generated_description="Desc #Shorts",
+                generated_hashtags=["#Shorts"],
+                drive_trashed=True,
+            )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_hv_1",
+                started_at="2026-12-07T10:00:00+00:00",
+                finished_at="2026-12-07T10:00:05+00:00",
+                trigger_source=TriggerSource.STREAMLIT,
+                profile_name="auto",
+                status=RunStatus.SUCCESS,
+                scanned_count=1,
+                eligible_count=1,
+                uploaded_count=1,
+                summary_message="Should not render",
+                account_id=acc.account_id,
+            )
+        )
+    finally:
+        repo.close()
+
+    fetch_calls: list[list[str]] = []
+
+    def _fake_fetch(
+        settings_arg: object,
+        repo_arg: object,
+        account_id: str,
+        video_ids: list[str],
+    ) -> dict[str, int]:
+        fetch_calls.append(list(video_ids))
+        return {"yt_hv_1": 1520, "yt_hv_2": 24300}
+
+    state.invalidate_youtube_views_cache()
+    monkeypatch.setattr(history_view, "_fetch_youtube_view_counts", _fake_fetch)
+
+    def _run_history() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_history)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_hist_views"
+    app.query_params["view"] = "history"
+    app.run(timeout=15)
+    assert not app.exception
+    assert len(fetch_calls) == 1
+    assert any("1.520 Aufrufe" in md.value for md in app.markdown)
+    assert any("24,3 Tsd. Aufrufe" in md.value for md in app.markdown)
+    assert any(
+        'class="ytbot-hist-thumb-link"' in md.value
+        and 'href="https://youtube.com/shorts/yt_hv_1"' in md.value
+        and 'target="_blank"' in md.value
+        for md in app.markdown
+    )
+    assert "Zusammenfassung" not in list(app.dataframe[0].value.columns)
+
+    # Zweiter Aufruf bedient aus 15-Minuten-Cache ohne weiteren API-Call
+    app.run(timeout=15)
+    assert not app.exception
+    assert len(fetch_calls) == 1
+    assert any("1.520 Aufrufe" in md.value for md in app.markdown)
+
+    # Klick auf Aktualisieren invalidiert den Cache und lädt einmal neu
+    refresh_btn = next(b for b in app.button if b.label == "🔄")
+    refresh_btn.click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert len(fetch_calls) == 2
+
+    state.invalidate_youtube_views_cache()
     ui_app._get_shared_repository.clear()

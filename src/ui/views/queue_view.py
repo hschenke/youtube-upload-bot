@@ -38,7 +38,6 @@ from src.security.sanitization import (
 )
 from src.storage.repository import SqlBotRepository
 from src.ui.formatters import (
-    decode_thumbnail_bytes,
     format_bytes,
     format_duration,
     format_iso_date_with_weekday,
@@ -46,8 +45,15 @@ from src.ui.formatters import (
     format_resolution,
     format_scheduled_upload_parts,
     format_status_badge,
+    normalize_thumbnail_data_uri,
 )
-from src.ui.state import invalidate_app_cache
+from src.ui.state import (
+    get_cached_queue_snapshot,
+    invalidate_app_cache,
+    invalidate_history_cache,
+    invalidate_queue_cache,
+    invalidate_youtube_views_cache,
+)
 from src.worker.pipeline import ImportSummary, UploadPipelineService, is_video_short
 from src.worker.schedule import (
     compute_scheduled_upload_datetimes,
@@ -157,6 +163,7 @@ def _complete_picker_import(
     )
     bar.progress(1.0, text="Fertig!")
     st.session_state.pop(_PICKER_SESSION_KEY, None)
+    invalidate_queue_cache(target_account_id)
     level, msg = _format_import_summary_text(summary, selection.ignored_non_video_count)
     _set_flash(level, msg)
     st.rerun(scope="app")
@@ -487,6 +494,8 @@ def _render_pc_uploader(
 
             bar.progress(1.0, text="Fertig!")
             st.session_state[_PC_UPLOADER_NONCE_KEY] = nonce + 1
+            if imported > 0:
+                invalidate_queue_cache(current_account.account_id)
             msg = f"{imported} Video(s) in die Queue gelegt"
             if skipped:
                 msg += f" • {skipped} Duplikat(e) übersprungen"
@@ -568,6 +577,7 @@ def _render_controls_card(
                         repository,
                         account_id=current_account.account_id,
                     ).sync_drive_queue()
+                    invalidate_queue_cache(current_account.account_id)
                     _set_flash(
                         "success",
                         f"Drive-Sync OK: {scanned} Video(s) in Drive, {missing} fehlende bereinigt.",
@@ -591,6 +601,11 @@ def _render_controls_card(
                         dry_run=dry_clicked,
                         trigger_source=TriggerSource.STREAMLIT,
                     )
+                if dry_clicked:
+                    invalidate_history_cache(current_account.account_id)
+                else:
+                    invalidate_app_cache()
+                    invalidate_youtube_views_cache(current_account.account_id)
                 msg = f"Run `{run.run_id}` ({run.status.value}): {run.summary_message}"
                 if run.status == RunStatus.FAILED:
                     st.error(msg)
@@ -618,9 +633,12 @@ def _render_queue_item_card(
             vertical_alignment="center",
         )
         with col_thumb:
-            thumb_bytes = decode_thumbnail_bytes(video.thumbnail_b64)
-            if thumb_bytes:
-                st.image(thumb_bytes, width="stretch")
+            thumb_uri = normalize_thumbnail_data_uri(video.thumbnail_b64)
+            if thumb_uri:
+                st.markdown(
+                    f'<img class="ytbot-queue-thumb" src="{thumb_uri}" loading="lazy" decoding="async" alt="" />',
+                    unsafe_allow_html=True,
+                )
             else:
                 st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
 
@@ -798,6 +816,7 @@ def _render_clear_all_confirmation(
                     invalidate_app_cache()
 
             st.session_state.pop(_CLEAR_ALL_CONFIRM_KEY, None)
+            invalidate_queue_cache(current_account.account_id)
             summary_parts: list[str] = []
             if deleted_count > 0:
                 summary_parts.append(f"{deleted_count} Video(s) entfernt")
@@ -815,9 +834,9 @@ def _render_queue_list_card(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
 ) -> None:
-    queued = repository.list_queued_chronological(
-        limit=200,
-        account_id=current_account.account_id,
+    queued, failed, skipped = get_cached_queue_snapshot(
+        repository,
+        current_account.account_id,
     )
     today_local = get_local_today_str(settings)
     active_skipped = parse_skipped_upload_dates(
@@ -870,6 +889,7 @@ def _render_queue_list_card(
                     action_name,
                     account_id=current_account.account_id,
                 )
+                invalidate_queue_cache(current_account.account_id)
                 st.rerun()
             elif action_name == "skip_day":
                 target_iso = target_sched_dt.date().isoformat()
@@ -888,6 +908,7 @@ def _render_queue_list_card(
                         account_id=current_account.account_id,
                     ).delete_queued_video(target_video.id)
                 if deleted:
+                    invalidate_queue_cache(current_account.account_id)
                     _set_flash("info", f"'{target_video.filename}' gelöscht.")
                     st.rerun()
                 else:
@@ -901,33 +922,19 @@ def _render_queue_list_card(
         ):
             @st.fragment(run_every=30)
             def _watch_today_upload_fragment() -> None:
-                fresh_settings = repository.load_runtime_settings(
-                    settings,
-                    account_id=current_account.account_id,
-                )
-                fresh_count = repository.count_videos(
-                    VideoQueueStatus.QUEUED,
+                fresh_last_date, fresh_count = repository.get_upload_watch_state(
                     account_id=current_account.account_id,
                 )
                 if (
-                    fresh_settings.last_auto_upload_date != settings.last_auto_upload_date
+                    (fresh_last_date or "") != (settings.last_auto_upload_date or "")
                     or fresh_count != len(queued)
                 ):
                     invalidate_app_cache()
+                    invalidate_youtube_views_cache(current_account.account_id)
                     st.rerun(scope="app")
 
             _watch_today_upload_fragment()
 
-    skipped = repository.list_videos(
-        status=VideoQueueStatus.SKIPPED,
-        limit=50,
-        account_id=current_account.account_id,
-    )
-    failed = repository.list_videos(
-        status=VideoQueueStatus.FAILED,
-        limit=50,
-        account_id=current_account.account_id,
-    )
     inactive = [*failed, *skipped]
     if not inactive:
         return
@@ -954,6 +961,7 @@ def _render_queue_list_card(
                 VideoQueueStatus.QUEUED,
                 error_message=None,
             )
+            invalidate_queue_cache(current_account.account_id)
             _set_flash("success", f"'{requeue_target.filename}' wieder in Queue.")
             st.rerun()
         elif delete_inactive_target is not None:
@@ -964,6 +972,7 @@ def _render_queue_list_card(
                     account_id=current_account.account_id,
                 ).delete_queued_video(delete_inactive_target.id)
             if deleted:
+                invalidate_queue_cache(current_account.account_id)
                 _set_flash("info", f"'{delete_inactive_target.filename}' gelöscht.")
                 st.rerun()
             else:

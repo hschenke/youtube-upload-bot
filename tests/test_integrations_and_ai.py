@@ -771,3 +771,37 @@ def test_mode_ai_comparison_and_saved_test_video(
 
     assert delete_saved_test_video("acc_test_1", base_dir=test_store) is True
     assert load_saved_test_video("acc_test_1", base_dir=test_store) is None
+
+
+def test_youtube_uploader_get_video_view_counts_batches_and_parses_safely() -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeVideosResource:
+        def list(self, **kwargs: object) -> object:
+            calls.append(dict(kwargs))
+            ids = str(kwargs.get("id") or "").split(",")
+            items = []
+            for idx, vid in enumerate(ids):
+                if vid == "vid_missing":
+                    continue
+                if vid == "vid_bad":
+                    items.append({"id": vid, "statistics": {"viewCount": "not-a-num"}})
+                else:
+                    items.append({"id": vid, "statistics": {"viewCount": str(100 + idx)}})
+            return SimpleNamespace(execute=lambda: {"items": items})
+
+    fake_service = SimpleNamespace(videos=lambda: FakeVideosResource())
+    uploader = YouTubeUploaderClient(_FakeCreds(), service=fake_service)  # type: ignore[arg-type]
+
+    assert uploader.get_video_view_counts([]) == {}
+    assert calls == []
+
+    batch_ids = [f"vid_{i}" for i in range(49)] + ["vid_missing", "vid_bad", "vid_50", "vid_0", "  "]
+    counts = uploader.get_video_view_counts(batch_ids)
+    assert len(calls) == 2
+    assert len(str(calls[0]["id"]).split(",")) == 50
+    assert len(str(calls[1]["id"]).split(",")) == 2
+    assert counts["vid_0"] == 100
+    assert counts["vid_50"] == 101
+    assert "vid_missing" not in counts
+    assert "vid_bad" not in counts

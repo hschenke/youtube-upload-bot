@@ -262,16 +262,7 @@ def run_streamlit_app() -> None:
     )
 
     selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
-    prev_page = st.session_state.get(_LAST_NAV_PAGE_KEY)
-    if prev_page != selected_page:
-        st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
-        if prev_page is not None:
-            invalidate_app_cache()
-            account_settings = get_cached_runtime_settings(
-                base_settings,
-                repository,
-                account_id=current_account.account_id,
-            )
+    st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
 
     if selected_page == "🎬 Queue":
         render_queue_view(account_settings, repository, current_account, accounts)
@@ -280,6 +271,7 @@ def run_streamlit_app() -> None:
             repository,
             current_account,
             tz_name=account_settings.schedule_timezone,
+            settings=account_settings,
         )
     elif selected_page == "🛠️ YT-Verwaltung":
         render_test_mode_view(account_settings, repository, current_account)

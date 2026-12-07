@@ -19,6 +19,7 @@ from src.ui.cookie_bridge import (
     read_browser_session_cookie,
     read_browser_storage_token,
 )
+from src.ui.state import get_cached_google_accounts
 
 _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
@@ -66,7 +67,10 @@ def enforce_google_authentication(
     """Erzwingt eine gültige Session (Memory, `st.context.cookies` oder `localStorage`)."""
     logged_in_id = str(st.session_state.get(_LOGGED_IN_ACCOUNT_KEY) or "").strip()
     if logged_in_id:
-        account = repository.get_google_account(logged_in_id)
+        accounts = get_cached_google_accounts(repository)
+        account = next((acc for acc in accounts if acc.account_id == logged_in_id), None)
+        if account is None:
+            account = repository.get_google_account(logged_in_id)
         if account is not None and (
             not settings.allowed_google_emails
             or account.email.lower() in settings.allowed_google_emails

@@ -349,3 +349,98 @@ def test_is_already_uploaded_include_queued_flag(
         )
     finally:
         repo.close()
+
+
+def test_batched_snapshots_and_upload_watch_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "snapshots.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        q_item = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_snap_q",
+                filename="queued.mp4",
+                mime_type="video/mp4",
+                size_bytes=1000,
+            ),
+            account_id="acc_snap",
+        )
+        f_item = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_snap_f",
+                filename="failed.mp4",
+                mime_type="video/mp4",
+                size_bytes=1000,
+            ),
+            account_id="acc_snap",
+        )
+        repo.update_video_status(f_item.id, VideoQueueStatus.FAILED, error_message="err")
+
+        s_item = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_snap_s",
+                filename="skipped.mp4",
+                mime_type="video/mp4",
+                size_bytes=1000,
+            ),
+            account_id="acc_snap",
+        )
+        repo.update_video_status(s_item.id, VideoQueueStatus.SKIPPED, error_message="skip")
+
+        u_item = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_snap_u",
+                filename="uploaded.mp4",
+                mime_type="video/mp4",
+                size_bytes=1000,
+            ),
+            account_id="acc_snap",
+        )
+        repo.mark_video_uploaded(
+            u_item.id,
+            profile_name="shorts",
+            youtube_video_id="yt_snap_1",
+            youtube_url="https://youtube.com/shorts/yt_snap_1",
+            generated_title="Snap Upload",
+            generated_description="Desc #Shorts",
+            generated_hashtags=["#Shorts"],
+            drive_trashed=True,
+        )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_snap_1",
+                started_at="2026-12-07T10:00:00+00:00",
+                finished_at="2026-12-07T10:00:05+00:00",
+                trigger_source=TriggerSource.STREAMLIT,
+                profile_name="auto",
+                status=RunStatus.SUCCESS,
+                scanned_count=1,
+                eligible_count=1,
+                uploaded_count=1,
+                summary_message="Done",
+                account_id="acc_snap",
+            )
+        )
+        repo.set_account_setting("acc_snap", "last_auto_upload_date", "2026-12-07")
+
+        queued, failed, skipped = repo.get_queue_snapshot(account_id="acc_snap")
+        assert [v.id for v in queued] == [q_item.id]
+        assert [v.id for v in failed] == [f_item.id]
+        assert [v.id for v in skipped] == [s_item.id]
+
+        total_up, uploaded_items, runs = repo.get_history_snapshot(account_id="acc_snap")
+        assert total_up == 1
+        assert [v.id for v in uploaded_items] == [u_item.id]
+        assert [r.run_id for r in runs] == ["run_snap_1"]
+
+        last_date, queued_cnt = repo.get_upload_watch_state(account_id="acc_snap")
+        assert last_date == "2026-12-07"
+        assert queued_cnt == 1
+    finally:
+        repo.close()
