@@ -155,12 +155,11 @@ def _render_ai_brain_section(
 
         if policy is not None:
             tier_badge = _TIER_LABELS.get(str(policy.llm_tier.value).lower(), str(policy.llm_tier.value))
-            budget_badge = "Paid" if policy.allow_paid else "Free"
             active_badge = "Active" if settings.use_ai_brain else "Paused"
             safe_backend = html.escape(backend_name)
             st.caption(
                 f"Status: `Connected` ({safe_backend}) • Mode: `{active_badge}` • "
-                f"Tier: `{tier_badge}` • Budget: `{budget_badge}`"
+                f"Tier: `{tier_badge}`"
             )
         else:
             st.warning(
@@ -176,21 +175,18 @@ def _render_ai_brain_section(
                 help="Wenn deaktiviert, nutzt der Bot direkt die klassische Gemini-Anbindung.",
             )
             selected_tier = policy.llm_tier if policy is not None else BrainTier.STANDARD
-            selected_allow_paid = policy.allow_paid if policy is not None else False
             if policy is not None:
                 tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 1
-                c_tier, c_budget = st.columns(2)
-                selected_tier = c_tier.selectbox(
+                selected_tier = st.selectbox(
                     "LLM-Tier",
                     options=tier_options,
                     index=tier_idx,
                     format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
-                )
-                selected_allow_paid = c_budget.selectbox(
-                    "Budget",
-                    options=[False, True],
-                    index=1 if policy.allow_paid else 0,
-                    format_func=lambda paid: "Paid erlaubt" if paid else "Free ($0)",
+                    help=(
+                        "Fast: schneller Single-Call (Free → automatischer Paid-Fallback). "
+                        "Standard & Deep: parallele hybride Dual-Analyse. "
+                        "Paid-Nutzung & Budgetlimit werden zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
+                    ),
                 )
 
             brain_submitted = st.form_submit_button(
@@ -212,7 +208,6 @@ def _render_ai_brain_section(
                             AppBrainPolicy(
                                 llm_tier=selected_tier,
                                 search_tier=policy.search_tier,
-                                allow_paid=bool(selected_allow_paid),
                                 maps_mode=policy.maps_mode,
                             )
                         )

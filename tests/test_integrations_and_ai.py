@@ -362,7 +362,7 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier="standard", allow_paid=True)
+            return SimpleNamespace(llm_tier="standard")
 
         def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
             return [
@@ -468,7 +468,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier=BrainTier.STANDARD, allow_paid=True)
+            return SimpleNamespace(llm_tier=BrainTier.STANDARD)
 
         def analyze_video_structured_with_details(
             self,
@@ -477,6 +477,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
             schema_cls: type[GeneratedVideoMetadata],
             **kwargs: object,
         ) -> BrainVideoResult[GeneratedVideoMetadata]:
+            assert "allow_paid" not in kwargs
             return BrainVideoResult(
                 parsed=GeneratedVideoMetadata(
                     title="Galveston Ferry Crossing",
@@ -484,9 +485,11 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
                     hashtags=["#Shorts", "#Galveston", "#Texas"],
                     tags=["shorts", "galveston ferry", "texas bay"],
                 ),
-                model_used="gemini-3.8-flash",
+                model_used="gemini-3.8-flash + gemini-4-hydrogen",
+                models_used=["gemini-3.8-flash", "gemini-4-hydrogen"],
+                merge_strategy="dual_json_merge",
                 tier=BrainTier.STANDARD,
-                budget_mode="paid",
+                budget_mode="hybrid",
                 thinking_level="low",
                 input_tokens=3100,
                 output_tokens=280,
@@ -516,9 +519,11 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
 
     meta = gen.generate(video_file, video, profile)
     assert meta.title == "Galveston Ferry Crossing"
-    assert gen.last_model_used == "gemini-3.8-flash"
+    assert gen.last_model_used == "gemini-3.8-flash + gemini-4-hydrogen"
     assert gen.last_usage.tier == "standard"
-    assert gen.last_usage.budget_mode == "paid"
+    assert gen.last_usage.budget_mode == "hybrid"
+    assert gen.last_usage.models_used == ("gemini-3.8-flash", "gemini-4-hydrogen")
+    assert gen.last_usage.merge_strategy == "dual_json_merge"
     assert gen.last_usage.input_tokens == 3100
     assert gen.last_usage.output_tokens == 280
     assert gen.last_usage.thought_tokens == 140
@@ -559,7 +564,7 @@ def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier="standard", allow_paid=True)
+            return SimpleNamespace(llm_tier="standard")
 
         def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
             return [
@@ -647,6 +652,7 @@ def test_mode_ai_comparison_and_saved_test_video(
     from src.domain.models import MediaProbeResult
     from src.worker.test_mode import (
         TestAIEngine,
+        TestAIResult,
         build_context_from_saved_test_video,
         delete_saved_test_video,
         load_saved_test_video,
@@ -689,15 +695,17 @@ def test_mode_ai_comparison_and_saved_test_video(
     assert video.location_name == "Galveston, Texas"
 
     class _BrainGen:
-        last_model_used = "gemini-4-hydrogen"
+        last_model_used = "gemini-3.8-flash + gemini-4-hydrogen"
         last_usage = MetadataUsageStats(
-            model_used="gemini-4-hydrogen",
+            model_used="gemini-3.8-flash + gemini-4-hydrogen",
             tier="standard",
-            budget_mode="paid",
+            budget_mode="hybrid",
             input_tokens=3600,
             output_tokens=420,
             estimated_cost_usd=0.00855,
             prompt_chars=950,
+            models_used=("gemini-3.8-flash", "gemini-4-hydrogen"),
+            merge_strategy="dual_json_merge",
         )
 
         def generate(self, vp: Path, vid: VideoQueueItem, prof: UploadProfile) -> GeneratedVideoMetadata:
@@ -722,18 +730,32 @@ def test_mode_ai_comparison_and_saved_test_video(
         engine=TestAIEngine.AI_BRAIN,
         settings=settings,
         ai_brain_tier="standard",
-        ai_brain_allow_paid=True,
         ai_brain_generator=_BrainGen(),
     )
     assert res_brain.ok is True
-    assert res_brain.model_used == "gemini-4-hydrogen"
+    assert res_brain.model_used == "gemini-3.8-flash + gemini-4-hydrogen"
     assert res_brain.tier_label == "Standard"
-    assert res_brain.budget_label == "Paid"
+    assert res_brain.budget_label == "⚡ Hybrid"
+    assert res_brain.models_used == ("gemini-3.8-flash", "gemini-4-hydrogen")
+    assert res_brain.merge_strategy == "dual_json_merge"
     assert res_brain.total_tokens == 4020
     assert res_brain.estimated_cost_usd == pytest.approx(0.00855)
     assert res_brain.prompt_chars == 950
     assert res_brain.metadata is not None
     assert res_brain.metadata.title == "AI-Brain Short Title"
+
+    from src.ui.views.test_mode_view import _format_cost_summary
+
+    assert "ct)" in _format_cost_summary(res_brain)
+    assert _format_cost_summary(replace_res := TestAIResult(
+        engine=TestAIEngine.AI_BRAIN,
+        engine_label="Neu: AI-Brain",
+        model_used="gemini-3.8-flash + gemini-4-hydrogen",
+        duration_seconds=1.2,
+        budget_label="⚡ Hybrid",
+        estimated_cost_usd=0.0,
+    )) == "$0.0000 (⚡ Hybrid)"
+    assert replace_res.budget_label == "⚡ Hybrid"
 
     # Im Vergleichsmodus gibt es keinen stillen Cross-Fallback auf die andere KI
     res_gem_fail = run_single_ai_test(

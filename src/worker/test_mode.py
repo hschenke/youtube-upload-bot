@@ -43,6 +43,7 @@ _TIER_DISPLAY: dict[str, str] = {
 }
 _BUDGET_DISPLAY: dict[str, str] = {
     "free": "Free ($0)",
+    "hybrid": "⚡ Hybrid",
     "paid": "Paid",
     "direct": "Direkt-Key",
 }
@@ -89,6 +90,8 @@ class TestAIResult:
     thought_tokens: int = 0
     estimated_cost_usd: float = 0.0
     prompt_chars: int = 0
+    models_used: tuple[str, ...] = ()
+    merge_strategy: str = ""
 
     @property
     def ok(self) -> bool:
@@ -323,7 +326,6 @@ def run_single_ai_test(
     settings: AppSettings,
     gemini_model_override: str = "",
     ai_brain_tier: str = "auto",
-    ai_brain_allow_paid: bool | None = None,
     on_action: Callable[[str], None] | None = None,
     ai_brain_generator: VideoMetadataGenerator | None = None,
     gemini_generator: VideoMetadataGenerator | None = None,
@@ -342,7 +344,6 @@ def run_single_ai_test(
             )
         generator: VideoMetadataGenerator = ai_brain_generator or AIBrainVideoMetadataGenerator(
             tier=ai_brain_tier,
-            allow_paid=ai_brain_allow_paid,
             on_action=on_action,
         )
         try:
@@ -351,22 +352,21 @@ def run_single_ai_test(
             usage = getattr(generator, "last_usage", None)
             if isinstance(usage, MetadataUsageStats):
                 tier_lbl = _format_tier_label(usage.tier, ai_brain_tier)
-                budget_fallback = (
-                    "paid" if ai_brain_allow_paid else ("free" if ai_brain_allow_paid is False else "free")
-                )
-                budget_lbl = _format_budget_label(usage.budget_mode, budget_fallback)
+                budget_lbl = _format_budget_label(usage.budget_mode, "")
                 in_tok = usage.input_tokens
                 out_tok = usage.output_tokens
                 thought_tok = usage.thought_tokens
                 est_cost = usage.estimated_cost_usd
                 prompt_chars = usage.prompt_chars
+                models_used = usage.models_used
+                merge_strategy = usage.merge_strategy
             else:
                 tier_lbl = _format_tier_label(ai_brain_tier, "auto")
-                budget_lbl = _format_budget_label(
-                    "paid" if ai_brain_allow_paid else "free", "free"
-                )
+                budget_lbl = ""
                 in_tok = out_tok = thought_tok = prompt_chars = 0
                 est_cost = 0.0
+                models_used = ()
+                merge_strategy = ""
             return TestAIResult(
                 engine=engine,
                 engine_label=label,
@@ -380,6 +380,8 @@ def run_single_ai_test(
                 thought_tokens=thought_tok,
                 estimated_cost_usd=est_cost,
                 prompt_chars=prompt_chars,
+                models_used=models_used,
+                merge_strategy=merge_strategy,
             )
         except Exception as exc:
             logger.warning("KI-Vergleich AI-Brain fehlgeschlagen: %s", type(exc).__name__)

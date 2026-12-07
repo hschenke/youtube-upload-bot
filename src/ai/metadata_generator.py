@@ -62,7 +62,7 @@ _GEMINI_RATES_PER_1M: tuple[tuple[str, tuple[float, float]], ...] = (
 
 @dataclass(frozen=True)
 class MetadataUsageStats:
-    """Telemetrie über Modell, Tier, Budget, Token-Kontext und geschätzte Paid-Kosten."""
+    """Telemetrie über Modell, Tier, Budget, Token-Kontext und geschätzte Kosten."""
 
     model_used: str = ""
     tier: str = ""
@@ -72,6 +72,8 @@ class MetadataUsageStats:
     thought_tokens: int = 0
     estimated_cost_usd: float = 0.0
     prompt_chars: int = 0
+    models_used: tuple[str, ...] = ()
+    merge_strategy: str = ""
 
     @property
     def total_tokens(self) -> int:
@@ -297,12 +299,10 @@ class AIBrainVideoMetadataGenerator:
         *,
         caller: str = AI_BRAIN_CALLER_NAME,
         tier: str = "auto",
-        allow_paid: bool | None = None,
         on_action: Callable[[str], None] | None = None,
     ) -> None:
         self._caller = caller
         self._tier = tier
-        self._allow_paid = allow_paid
         self._on_action = on_action
         self.last_model_used: str = ""
         self.last_usage: MetadataUsageStats = MetadataUsageStats()
@@ -322,14 +322,12 @@ class AIBrainVideoMetadataGenerator:
         prompt_chars = len(prompt) + len(system_instruction)
 
         with ai_brain.connect(caller=self._caller) as brain:
-            resolved_tier, resolved_budget = self._resolve_policy_labels(brain)
+            resolved_tier = self._resolve_policy_tier(brain)
             call_kwargs: dict[str, Any] = {
                 "mime_type": video.mime_type or "video/mp4",
                 "tier": self._tier,
                 "system_instruction": system_instruction,
             }
-            if self._allow_paid is not None:
-                call_kwargs["allow_paid"] = self._allow_paid
             if self._on_action is not None:
                 call_kwargs["on_action"] = self._on_action
 
@@ -345,12 +343,22 @@ class AIBrainVideoMetadataGenerator:
                 self.last_model_used = str(getattr(detailed, "model_used", "") or "")
                 tier_obj = getattr(detailed, "tier", None)
                 eff_tier = str(getattr(tier_obj, "value", tier_obj) or resolved_tier).lower()
-                eff_budget = str(getattr(detailed, "budget_mode", "") or resolved_budget).lower()
+                eff_budget = str(getattr(detailed, "budget_mode", "") or "").lower()
+                models_used = tuple(
+                    str(m).strip()
+                    for m in (getattr(detailed, "models_used", None) or ())
+                    if str(m).strip()
+                )
+                merge_strategy = str(getattr(detailed, "merge_strategy", "") or "").strip()
                 in_tok = int(getattr(detailed, "input_tokens", 0) or 0)
                 out_tok = int(getattr(detailed, "output_tokens", 0) or 0)
                 thought_tok = int(getattr(detailed, "thought_tokens", 0) or 0)
                 est_cost = float(getattr(detailed, "estimated_cost_usd", 0.0) or 0.0)
-                if eff_budget == "paid" and est_cost <= 0.0 and (in_tok > 0 or out_tok > 0 or thought_tok > 0):
+                if (
+                    eff_budget == "paid"
+                    and est_cost <= 0.0
+                    and (in_tok > 0 or out_tok > 0 or thought_tok > 0)
+                ):
                     est_cost = _estimate_gemini_cost_usd(
                         self.last_model_used, in_tok, out_tok, thought_tok
                     )
@@ -363,6 +371,8 @@ class AIBrainVideoMetadataGenerator:
                     thought_tokens=thought_tok,
                     estimated_cost_usd=est_cost,
                     prompt_chars=prompt_chars,
+                    models_used=models_used,
+                    merge_strategy=merge_strategy,
                 )
             else:
                 parsed, model_used = brain.analyze_video_structured(
@@ -376,7 +386,7 @@ class AIBrainVideoMetadataGenerator:
                     brain,
                     model_used=self.last_model_used,
                     fallback_tier=resolved_tier,
-                    fallback_budget=resolved_budget,
+                    fallback_budget="",
                     prompt_chars=prompt_chars,
                 )
 
@@ -387,22 +397,17 @@ class AIBrainVideoMetadataGenerator:
         )
         return compose_final_metadata(parsed, profile, video)
 
-    def _resolve_policy_labels(self, brain: Any) -> tuple[str, str]:
+    def _resolve_policy_tier(self, brain: Any) -> str:
         resolved_tier = self._tier if self._tier != "auto" else ""
-        resolved_budget = (
-            ("paid" if self._allow_paid else "free") if self._allow_paid is not None else ""
-        )
         get_policy = getattr(brain, "get_app_policy", None)
-        if callable(get_policy) and (not resolved_tier or not resolved_budget):
+        if callable(get_policy) and not resolved_tier:
             try:
                 policy = get_policy()
-                if not resolved_tier and getattr(policy, "llm_tier", None) is not None:
+                if getattr(policy, "llm_tier", None) is not None:
                     resolved_tier = str(getattr(policy.llm_tier, "value", policy.llm_tier)).lower()
-                if not resolved_budget and hasattr(policy, "allow_paid"):
-                    resolved_budget = "paid" if policy.allow_paid else "free"
             except Exception as exc:
                 logger.debug("AI-Brain Policy-Abruf für Telemetrie übersprungen: %s", exc)
-        return resolved_tier or self._tier, resolved_budget or "free"
+        return resolved_tier or self._tier
 
     def _collect_usage_stats(
         self,

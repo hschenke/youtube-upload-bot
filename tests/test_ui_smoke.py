@@ -356,6 +356,7 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.run(timeout=15)
     assert not app.exception
     assert any("YT-Verwaltung" in s.value for s in app.subheader)
+    assert not any(sb.label == "AI-Brain Budget" for sb in app.selectbox)
     assert not any("hochladen" in b.label.lower() and "nicht gelistet" in b.label.lower() for b in app.button)
 
     app.query_params["view"] = "test"
@@ -402,7 +403,6 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     stored_policy = AppBrainPolicy(
         llm_tier=BrainTier.STANDARD,
         search_tier=BrainTier.FAST,
-        allow_paid=False,
         maps_mode="auto",
     )
     saved_policies: list[AppBrainPolicy] = []
@@ -445,7 +445,7 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     # Im Fallback-Modus ausgeklappt -> Gemini Modell hat '(Fallback)' im Label
     assert any(sb.label == "Gemini Modell (Fallback)" for sb in app.selectbox)
     assert any(sb.label == "LLM-Tier" for sb in app.selectbox)
-    assert any(sb.label == "Budget" for sb in app.selectbox)
+    assert not any(sb.label == "Budget" for sb in app.selectbox)
 
     use_brain_cb = next(cb for cb in app.checkbox if cb.label == "AI-Brain verwenden")
     assert use_brain_cb.value is True
@@ -453,8 +453,6 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
 
     tier_sb = next(sb for sb in app.selectbox if sb.label == "LLM-Tier")
     tier_sb.set_value(BrainTier.DEEP)
-    budget_sb = next(sb for sb in app.selectbox if sb.label == "Budget")
-    budget_sb.set_value(True)
 
     save_brain_btn = next(b for b in app.button if "AI-Brain speichern" in b.label)
     save_brain_btn.click()
@@ -464,7 +462,6 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     assert len(saved_policies) == 1
     assert saved_policies[0].llm_tier == BrainTier.DEEP
     assert saved_policies[0].search_tier == BrainTier.FAST
-    assert saved_policies[0].allow_paid is True
     assert saved_policies[0].maps_mode == "auto"
 
     check_repo = create_repository(base)

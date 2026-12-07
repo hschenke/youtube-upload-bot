@@ -42,11 +42,6 @@ _TIER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("standard", "Standard"),
     ("deep", "Deep"),
 )
-_BUDGET_OPTIONS: tuple[tuple[bool | None, str], ...] = (
-    (None, "Policy (auto)"),
-    (False, "Free ($0)"),
-    (True, "Paid erlaubt"),
-)
 _EXPECTED_SECONDS_BY_ENGINE: dict[str, float] = {
     "ai_brain:fast": 16.0,
     "ai_brain:standard": 28.0,
@@ -70,7 +65,7 @@ def _format_cost_summary(res: TestAIResult) -> str:
         return "k. A. (keine Token-Daten)"
     if usd > 0.0:
         return f"${usd:.4f} ({cents_str} ct)"
-    return "$0.0000 (Paid)"
+    return f"$0.0000 ({res.budget_label})" if res.budget_label else "$0.0000"
 
 
 def _format_tokens_summary(res: TestAIResult, video: VideoQueueItem) -> str:
@@ -145,8 +140,9 @@ def _render_result_card(res: TestAIResult, video: VideoQueueItem) -> None:
             return
         tier_part = f" • Variante: `{res.tier_label}`" if res.tier_label else ""
         budget_part = f" • Budget: `{res.budget_label}`" if res.budget_label else ""
+        merge_part = f" • Merge: `{res.merge_strategy}`" if res.merge_strategy else ""
         st.caption(
-            f"Modell: `{res.model_used}`{tier_part}{budget_part} • Dauer: `{res.duration_seconds:.2f}s`"
+            f"Modell: `{res.model_used}`{tier_part}{budget_part}{merge_part} • Dauer: `{res.duration_seconds:.2f}s`"
         )
         st.caption(
             f"Verbrauch: `{_format_cost_summary(res)}` • {_format_tokens_summary(res, video)}"
@@ -300,19 +296,18 @@ def render_test_mode_view(
         use_gemini = selected_mode in {_MODE_COMPARE, _MODE_GEMINI_DIRECT}
 
         selected_tier = "auto"
-        selected_allow_paid: bool | None = None
         gemini_model_override = settings.gemini_model
 
         if use_brain and use_gemini:
-            c_tier, c_budget, c_gem = st.columns(3)
+            c_tier, c_gem = st.columns(2)
         elif use_brain:
-            c_tier, c_budget = st.columns(2)
+            c_tier = st.container()
             c_gem = None
         else:
-            c_tier = c_budget = None
+            c_tier = None
             c_gem = st.container()
 
-        if c_tier is not None and c_budget is not None:
+        if c_tier is not None:
             tier_vals = [val for val, _ in _TIER_OPTIONS]
             tier_labels = dict(_TIER_OPTIONS)
             selected_tier = str(
@@ -322,16 +317,12 @@ def render_test_mode_view(
                     index=0,
                     format_func=lambda v: tier_labels.get(v, v),
                     key=f"ytbot_mgmt_tier_{current_account.account_id}",
+                    help=(
+                        "Fast: Single-Call (Free → Paid-Fallback). "
+                        "Standard & Deep: parallele hybride Dual-Analyse. "
+                        "Budget & Paid-Limit steuert das Bot-Dashboard unter '💰 Verbrauch'."
+                    ),
                 )
-            )
-            budget_vals = [val for val, _ in _BUDGET_OPTIONS]
-            budget_labels = dict(_BUDGET_OPTIONS)
-            selected_allow_paid = c_budget.selectbox(
-                "AI-Brain Budget",
-                options=budget_vals,
-                index=0,
-                format_func=lambda v: budget_labels.get(v, str(v)),
-                key=f"ytbot_mgmt_budget_{current_account.account_id}",
             )
 
         if c_gem is not None:
@@ -375,7 +366,6 @@ def render_test_mode_view(
                             engine=TestAIEngine.AI_BRAIN,
                             settings=settings,
                             ai_brain_tier=selected_tier,
-                            ai_brain_allow_paid=selected_allow_paid,
                             on_action=cb,
                         ),
                         phase_start=0.05,
@@ -425,7 +415,6 @@ def render_test_mode_view(
                             settings=settings,
                             gemini_model_override=gemini_model_override,
                             ai_brain_tier=selected_tier,
-                            ai_brain_allow_paid=selected_allow_paid,
                             on_action=cb,
                         ),
                         phase_start=0.05,
