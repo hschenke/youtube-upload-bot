@@ -170,9 +170,13 @@ def test_cli_arg_parser() -> None:
     assert parsed.max_uploads == 2
     assert parsed.respect_schedule is True
     assert parsed.check_due is False
+    assert parsed.purge_test_data is False
 
     due_only = parser.parse_args(["--check-due"])
     assert due_only.check_due is True
+
+    purge_args = parser.parse_args(["--purge-test-data"])
+    assert purge_args.purge_test_data is True
 
 
 def test_resolve_fresh_repository_clears_stale_hot_reload_instance(

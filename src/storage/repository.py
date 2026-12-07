@@ -8,6 +8,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
 from src.config.constants import (
     DEFAULT_QUERY_LIMIT,
@@ -19,7 +20,7 @@ from src.config.constants import (
 )
 from src.config.settings import AppSettings
 from src.domain.enums import VideoQueueStatus
-from src.domain.exceptions import GoogleAuthError, StorageError
+from src.domain.exceptions import GoogleAuthError, InputValidationError, StorageError
 from src.domain.models import (
     DriveVideoFile,
     GoogleAccountRecord,
@@ -29,7 +30,12 @@ from src.domain.models import (
     VideoQueueItem,
     WebSessionRecord,
 )
-from src.security.crypto import decrypt_secret, encrypt_secret
+from src.security.crypto import decrypt_secret, encrypt_secret, has_valid_encrypted_token_format
+from src.security.sanitization import (
+    is_reserved_test_email,
+    mask_email_for_log,
+    validate_email_address,
+)
 from src.storage.executor import SqlExecutor
 from src.storage.row_mappers import (
     row_to_google_account,
@@ -70,7 +76,30 @@ _STRICT_ACCOUNT_ONLY_SETTINGS = frozenset(
         "skipped_upload_dates",
     }
 )
+_KNOWN_TEST_ACCOUNT_IDS = frozenset(
+    {"acc_ui_1", "acc_ui_2", "acc_brain_ui", "acc_hist_views", "acc_a", "acc_b"}
+)
+_KNOWN_TEST_ACCOUNT_PREFIXES = (
+    "acc_ui_",
+    "acc_test_",
+    "acc_demo_",
+    "acc_mock_",
+    "test_acc_",
+)
+_KNOWN_TEST_DRIVE_ID_PREFIXES = ("drv_q_", "drv_up_", "drv_hv_")
+_KNOWN_TEST_RUN_ID_PREFIXES = ("run_ui_", "run_hv_")
 logger = logging.getLogger(__name__)
+
+
+def _is_known_test_account_id(account_id: str) -> bool:
+    clean = (account_id or "").strip()
+    if not clean:
+        return False
+    return clean in _KNOWN_TEST_ACCOUNT_IDS or clean.startswith(_KNOWN_TEST_ACCOUNT_PREFIXES)
+
+
+def _escape_like_prefix(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _resend_key_setting_name(account_id: str) -> str:
@@ -101,6 +130,42 @@ class SqlBotRepository:
     @property
     def backend_name(self) -> str:
         return self._executor.backend_name
+
+    @property
+    def is_remote_backend(self) -> bool:
+        return isinstance(self._executor, TursoExecutor)
+
+    def _validate_remote_account_write(self, account: GoogleAccountRecord) -> None:
+        if not self.is_remote_backend:
+            return
+        if not (account.account_id or "").strip():
+            raise StorageError(
+                "Leere account_id darf nicht in der Produktiv-Datenbank (Turso) gespeichert werden."
+            )
+        try:
+            validated_email = validate_email_address(account.email)
+        except InputValidationError as exc:
+            raise StorageError(f"Ungültige Konto-E-Mail für Produktiv-Datenbank: {exc}") from exc
+        if is_reserved_test_email(validated_email):
+            raise StorageError(
+                "Test-/Platzhalter-E-Mail-Adressen dürfen nicht in der Produktiv-Datenbank (Turso) gespeichert werden."
+            )
+        if not has_valid_encrypted_token_format(account.encrypted_refresh_token):
+            raise StorageError(
+                "Ungültiges oder unverschlüsseltes OAuth-Token darf nicht in der Produktiv-Datenbank (Turso) gespeichert werden."
+            )
+
+    def _validate_remote_setting_write(self, storage_key: str, value: str) -> None:
+        if not self.is_remote_backend:
+            return
+        if (
+            (storage_key == "email_to" or storage_key.endswith(":email_to"))
+            and value.strip()
+            and is_reserved_test_email(value)
+        ):
+            raise StorageError(
+                "Test-/Platzhalter-E-Mail-Adressen dürfen nicht in der Produktiv-Datenbank (Turso) gespeichert werden."
+            )
 
     def _ensure_schema(self) -> None:
         statements = [(stmt, ()) for stmt in SCHEMA_STATEMENTS]
@@ -913,6 +978,7 @@ class SqlBotRepository:
         return str(res.rows[0]["value"]) if res.rows else default
 
     def set_setting(self, key: str, value: str) -> None:
+        self._validate_remote_setting_write(key, value)
         self._executor.execute(
             """
             INSERT INTO app_settings (key, value, updated_at)
@@ -1166,17 +1232,21 @@ class SqlBotRepository:
                 return f"acct:{clean_acct}:{key}"
             return key
 
-        statements = [
-            (
-                """
-                INSERT INTO app_settings (key, value, updated_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-                """,
-                (_storage_key(str(key)), str(value), now),
+        statements: list[tuple[str, Sequence[object]]] = []
+        for key, value in updates.items():
+            storage_key = _storage_key(str(key))
+            val_str = str(value)
+            self._validate_remote_setting_write(storage_key, val_str)
+            statements.append(
+                (
+                    """
+                    INSERT INTO app_settings (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (storage_key, val_str, now),
+                )
             )
-            for key, value in updates.items()
-        ]
         self._executor.execute_batch(statements)
 
     # --- Google OAuth Konten & PKCE-States ---
@@ -1267,6 +1337,7 @@ class SqlBotRepository:
         *,
         set_active: bool = True,
     ) -> None:
+        self._validate_remote_account_write(account)
         now = utc_now_iso()
         statements: list[tuple[str, Sequence[object]]] = []
         if set_active:
@@ -1345,16 +1416,168 @@ class SqlBotRepository:
         )
         return True
 
-    def delete_google_account(self, account_id: str) -> None:
+    def delete_google_account(
+        self,
+        account_id: str,
+        *,
+        purge_account_data: bool = False,
+    ) -> None:
         clean_id = account_id.strip()
         if not clean_id:
             return
-        self.revoke_web_sessions_for_account(clean_id)
-        self.delete_account_resend_api_key(clean_id)
-        self._executor.execute("DELETE FROM google_accounts WHERE account_id = ?", (clean_id,))
+        existing = self.get_google_account(clean_id)
+        should_purge = purge_account_data or (
+            existing is not None and is_reserved_test_email(existing.email)
+        )
+        if should_purge:
+            prefix_like = f"acct:{_escape_like_prefix(clean_id)}:%"
+            self._executor.execute_batch(
+                [
+                    ("DELETE FROM web_sessions WHERE account_id = ?", (clean_id,)),
+                    (
+                        "DELETE FROM app_settings WHERE key LIKE ? ESCAPE '\\'",
+                        (prefix_like,),
+                    ),
+                    ("DELETE FROM video_queue WHERE account_id = ?", (clean_id,)),
+                    ("DELETE FROM upload_runs WHERE account_id = ?", (clean_id,)),
+                    ("DELETE FROM google_accounts WHERE account_id = ?", (clean_id,)),
+                ]
+            )
+        else:
+            self.revoke_web_sessions_for_account(clean_id)
+            self.delete_account_resend_api_key(clean_id)
+            self._executor.execute("DELETE FROM google_accounts WHERE account_id = ?", (clean_id,))
         remaining = self.list_google_accounts()
         if remaining and not any(acc.is_active for acc in remaining):
             self.set_active_google_account(remaining[0].account_id)
+
+    def purge_test_data(self) -> dict[str, Any]:
+        """Entfernt Testkonten (*@example.com etc.) sowie verwaiste Test-Fixtures vollständig."""
+        accounts = self.list_google_accounts()
+        test_accounts = [acc for acc in accounts if is_reserved_test_email(acc.email)]
+        test_account_ids = {
+            acc.account_id.strip() for acc in test_accounts if acc.account_id.strip()
+        }
+        valid_account_ids = {
+            acc.account_id.strip()
+            for acc in accounts
+            if acc.account_id.strip() and acc.account_id.strip() not in test_account_ids
+        }
+
+        orphaned_test_ids: set[str] = set()
+        for table in ("video_queue", "upload_runs", "web_sessions"):
+            rows = self._executor.execute(f"SELECT DISTINCT account_id FROM {table}").rows  # noqa: S608
+            for row in rows:
+                aid = str(row.get("account_id") or "").strip()
+                if _is_known_test_account_id(aid) and aid not in valid_account_ids:
+                    orphaned_test_ids.add(aid)
+
+        settings_rows = self._executor.execute("SELECT key, value FROM app_settings").rows
+        for row in settings_rows:
+            key = str(row.get("key") or "")
+            if key.startswith("acct:"):
+                parts = key.split(":", 2)
+                if len(parts) >= 2:
+                    aid = parts[1].strip()
+                    if _is_known_test_account_id(aid) and aid not in valid_account_ids:
+                        orphaned_test_ids.add(aid)
+
+        purge_account_ids = test_account_ids | orphaned_test_ids
+
+        accounts_deleted = 0
+        videos_deleted = 0
+        runs_deleted = 0
+        sessions_deleted = 0
+        settings_deleted = 0
+
+        for aid in sorted(purge_account_ids):
+            prefix_like = f"acct:{_escape_like_prefix(aid)}:%"
+            results = self._executor.execute_batch(
+                [
+                    ("DELETE FROM web_sessions WHERE account_id = ?", (aid,)),
+                    (
+                        "DELETE FROM app_settings WHERE key LIKE ? ESCAPE '\\'",
+                        (prefix_like,),
+                    ),
+                    ("DELETE FROM video_queue WHERE account_id = ?", (aid,)),
+                    ("DELETE FROM upload_runs WHERE account_id = ?", (aid,)),
+                    ("DELETE FROM google_accounts WHERE account_id = ?", (aid,)),
+                ]
+            )
+            sessions_deleted += results[0].affected_rows
+            settings_deleted += results[1].affected_rows
+            videos_deleted += results[2].affected_rows
+            runs_deleted += results[3].affected_rows
+            accounts_deleted += results[4].affected_rows
+
+        for acc in test_accounts:
+            if not acc.account_id.strip():
+                res = self._executor.execute(
+                    "DELETE FROM google_accounts WHERE account_id = '' AND email = ?",
+                    (acc.email,),
+                )
+                accounts_deleted += res.affected_rows
+
+        remaining_videos = self._executor.execute(
+            "SELECT id, account_id, drive_file_id FROM video_queue"
+        ).rows
+        video_delete_stmts: list[tuple[str, Sequence[object]]] = []
+        for row in remaining_videos:
+            aid = str(row.get("account_id") or "").strip()
+            drive_id = str(row.get("drive_file_id") or "").strip()
+            vid_id = str(row.get("id") or "").strip()
+            if (
+                vid_id
+                and aid not in valid_account_ids
+                and drive_id.startswith(_KNOWN_TEST_DRIVE_ID_PREFIXES)
+            ):
+                video_delete_stmts.append(("DELETE FROM video_queue WHERE id = ?", (vid_id,)))
+        if video_delete_stmts:
+            for res_item in self._executor.execute_batch(video_delete_stmts):
+                videos_deleted += res_item.affected_rows
+
+        remaining_runs = self._executor.execute(
+            "SELECT run_id, account_id FROM upload_runs"
+        ).rows
+        run_delete_stmts: list[tuple[str, Sequence[object]]] = []
+        for row in remaining_runs:
+            aid = str(row.get("account_id") or "").strip()
+            run_id = str(row.get("run_id") or "").strip()
+            if (
+                run_id
+                and aid not in valid_account_ids
+                and run_id.startswith(_KNOWN_TEST_RUN_ID_PREFIXES)
+            ):
+                run_delete_stmts.append(("DELETE FROM upload_runs WHERE run_id = ?", (run_id,)))
+        if run_delete_stmts:
+            for res_item in self._executor.execute_batch(run_delete_stmts):
+                runs_deleted += res_item.affected_rows
+
+        remaining_settings = self._executor.execute("SELECT key, value FROM app_settings").rows
+        setting_delete_stmts: list[tuple[str, Sequence[object]]] = []
+        for row in remaining_settings:
+            key = str(row.get("key") or "")
+            value = str(row.get("value") or "")
+            if (key == "email_to" or key.endswith(":email_to")) and is_reserved_test_email(value):
+                setting_delete_stmts.append(("DELETE FROM app_settings WHERE key = ?", (key,)))
+        if setting_delete_stmts:
+            for res_item in self._executor.execute_batch(setting_delete_stmts):
+                settings_deleted += res_item.affected_rows
+
+        remaining = self.list_google_accounts()
+        if remaining and not any(acc.is_active for acc in remaining):
+            self.set_active_google_account(remaining[0].account_id)
+
+        return {
+            "accounts_deleted": accounts_deleted,
+            "videos_deleted": videos_deleted,
+            "runs_deleted": runs_deleted,
+            "sessions_deleted": sessions_deleted,
+            "settings_deleted": settings_deleted,
+            "purged_account_ids": sorted(purge_account_ids),
+            "purged_emails_masked": [mask_email_for_log(acc.email) for acc in test_accounts],
+            "remaining_accounts_count": len(remaining),
+        }
 
     # --- Persistente Browser-Sessions (`web_sessions`) ---
 
