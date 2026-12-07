@@ -8,7 +8,9 @@ from pathlib import Path
 import pytest
 from src.config.settings import load_app_settings
 from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
-from src.domain.models import DriveVideoFile, UploadRunRecord
+from src.domain.exceptions import StorageConnectionError, StorageError
+from src.domain.models import DriveVideoFile, GoogleAccountRecord, UploadRunRecord
+from src.security.crypto import encrypt_secret, generate_encryption_key
 from src.storage.repository import SqlBotRepository, create_repository
 from src.storage.sqlite_executor import SqliteExecutor
 from src.storage.turso_executor import TursoExecutor, normalize_turso_pipeline_url
@@ -442,5 +444,222 @@ def test_batched_snapshots_and_upload_watch_state(
         last_date, queued_cnt = repo.get_upload_watch_state(account_id="acc_snap")
         assert last_date == "2026-12-07"
         assert queued_cnt == 1
+    finally:
+        repo.close()
+
+
+def test_turso_executor_blocks_unmocked_network_during_pytest() -> None:
+    executor = TursoExecutor("libsql://prod-db.turso.io", "secret-token")
+    try:
+        with pytest.raises(StorageConnectionError, match="blockiert"):
+            executor.execute("SELECT 1")
+    finally:
+        executor.close()
+
+
+def test_remote_turso_repository_blocks_test_accounts_dummy_tokens_and_test_emails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sqlite_backing = SqliteExecutor(str(tmp_path / "remote_sim.db"))
+    turso_exec = TursoExecutor("libsql://prod-db.turso.io", "secret-token")
+    monkeypatch.setattr(turso_exec, "execute", sqlite_backing.execute)
+    monkeypatch.setattr(turso_exec, "execute_batch", sqlite_backing.execute_batch)
+    monkeypatch.setattr(turso_exec, "close", sqlite_backing.close)
+
+    repo = SqlBotRepository(turso_exec)
+    enc_key = generate_encryption_key()
+    valid_token = encrypt_secret("1//real_refresh_token", enc_key)
+    try:
+        assert repo.is_remote_backend is True
+
+        # Reservierte Test-E-Mail mit gültigem Token -> blockiert
+        with pytest.raises(StorageError, match="Test-/Platzhalter-E-Mail"):
+            repo.upsert_google_account(
+                GoogleAccountRecord(
+                    account_id="acc_ui_1",
+                    email="ui1@example.com",
+                    display_name="UI One",
+                    encrypted_refresh_token=valid_token,
+                )
+            )
+
+        # Echte E-Mail mit Dummy-Token -> blockiert
+        with pytest.raises(StorageError, match="OAuth-Token"):
+            repo.upsert_google_account(
+                GoogleAccountRecord(
+                    account_id="acc_real_1",
+                    email="real.user@gmail.com",
+                    display_name="Real User",
+                    encrypted_refresh_token="enc_1",
+                )
+            )
+
+        # Test-E-Mail in email_to Settings -> blockiert
+        with pytest.raises(StorageError, match="Test-/Platzhalter-E-Mail"):
+            repo.set_setting("email_to", "ui1@example.com")
+        with pytest.raises(StorageError, match="Test-/Platzhalter-E-Mail"):
+            repo.save_runtime_settings({"email_to": "ui1@example.com"}, account_id="acc_real_1")
+
+        # Echtes Konto mit gültigem verschlüsseltem Token -> erlaubt
+        repo.upsert_google_account(
+            GoogleAccountRecord(
+                account_id="acc_real_1",
+                email="real.user@gmail.com",
+                display_name="Real User",
+                encrypted_refresh_token=valid_token,
+            ),
+            set_active=True,
+        )
+        saved = repo.get_google_account("acc_real_1")
+        assert saved is not None
+        assert saved.email == "real.user@gmail.com"
+    finally:
+        repo.close()
+
+
+def test_purge_test_data_and_delete_google_account_cleanup(tmp_path: Path) -> None:
+    repo = SqlBotRepository(SqliteExecutor(str(tmp_path / "purge.db")))
+    enc_key = generate_encryption_key()
+    valid_token = encrypt_secret("1//real_refresh_token", enc_key)
+    try:
+        real_acc = GoogleAccountRecord(
+            account_id="100000000000000000001",
+            email="real.creator@gmail.com",
+            display_name="Real Creator",
+            youtube_channel_id="UC_real",
+            youtube_channel_title="Real Channel",
+            encrypted_refresh_token=valid_token,
+        )
+        test_acc = GoogleAccountRecord(
+            account_id="acc_ui_1",
+            email="ui1@example.com",
+            display_name="UI One",
+            youtube_channel_id="ch_ui_1",
+            youtube_channel_title="Channel One",
+            encrypted_refresh_token="enc_1",
+        )
+        repo.upsert_google_account(real_acc, set_active=True)
+        # Testkonto drängt sich als aktiv vor (wie im Produktivvorfall)
+        repo.upsert_google_account(test_acc, set_active=True)
+
+        # Echte Daten (müssen erhalten bleiben)
+        real_vid = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_real_1",
+                filename="real_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=4096,
+            ),
+            account_id=real_acc.account_id,
+        )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_real_1",
+                started_at="2026-12-07T08:00:00+00:00",
+                finished_at="2026-12-07T08:00:05+00:00",
+                trigger_source=TriggerSource.GITHUB_ACTIONS,
+                profile_name="auto",
+                status=RunStatus.SUCCESS,
+                account_id=real_acc.account_id,
+            )
+        )
+        repo.create_web_session(session_id="sess_real_1", account_id=real_acc.account_id)
+        repo.set_account_setting(real_acc.account_id, "daily_upload_time", "16:00")
+
+        # Testkonto-Daten + verwaiste Fixture-Daten
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_q_1",
+                filename="queued_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=2048,
+            ),
+            account_id=test_acc.account_id,
+        )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_37fc9f9c1663",
+                started_at="2026-12-07T17:19:44+00:00",
+                finished_at="2026-12-07T17:19:45+00:00",
+                trigger_source=TriggerSource.GITHUB_ACTIONS,
+                profile_name="auto",
+                status=RunStatus.FAILED,
+                failed_count=1,
+                account_id=test_acc.account_id,
+            )
+        )
+        repo.create_web_session(session_id="sess_test_1", account_id=test_acc.account_id)
+        repo.set_account_setting(test_acc.account_id, "daily_upload_time", "15:00")
+
+        # Verwaiste Fixtures ohne Account-Eintrag
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_hv_1",
+                filename="hv_1.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+            ),
+            account_id="acc_ui_2",
+        )
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_hv_orphan",
+                filename="hv_orphan.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+            ),
+            account_id="unknown_orphan",
+        )
+        repo.record_upload_run(
+            UploadRunRecord(
+                run_id="run_hv_1",
+                started_at="2026-12-07T10:00:00+00:00",
+                finished_at="2026-12-07T10:00:05+00:00",
+                trigger_source=TriggerSource.STREAMLIT,
+                profile_name="auto",
+                status=RunStatus.SUCCESS,
+                account_id="unknown_orphan",
+            )
+        )
+        repo.set_setting("email_to", "ui1@example.com")
+
+        summary = repo.purge_test_data()
+        assert summary["accounts_deleted"] == 1
+        assert summary["videos_deleted"] == 3
+        assert summary["runs_deleted"] == 2
+        assert summary["sessions_deleted"] == 1
+        assert summary["settings_deleted"] == 2
+        assert summary["purged_emails_masked"] == ["ui***@example.com"]
+        assert summary["remaining_accounts_count"] == 1
+
+        # Echtes Konto inkl. aller Daten erhalten und wieder aktiv
+        remaining_accounts = repo.list_google_accounts()
+        assert [a.account_id for a in remaining_accounts] == [real_acc.account_id]
+        assert remaining_accounts[0].is_active is True
+        assert [v.id for v in repo.list_queued_chronological(account_id=real_acc.account_id)] == [
+            real_vid.id
+        ]
+        assert [r.run_id for r in repo.list_upload_runs(account_id=real_acc.account_id)] == [
+            "run_real_1"
+        ]
+        assert repo.get_valid_web_session("sess_real_1") is not None
+        assert repo.get_setting(f"acct:{real_acc.account_id}:daily_upload_time") == "16:00"
+
+        # Zweiter Lauf ist idempotent
+        second_summary = repo.purge_test_data()
+        assert second_summary["accounts_deleted"] == 0
+        assert second_summary["videos_deleted"] == 0
+        assert second_summary["runs_deleted"] == 0
+        assert second_summary["sessions_deleted"] == 0
+        assert second_summary["settings_deleted"] == 0
+        assert second_summary["remaining_accounts_count"] == 1
+
+        # delete_google_account mit purge_account_data=True räumt vollständig auf
+        repo.delete_google_account(real_acc.account_id, purge_account_data=True)
+        assert repo.list_google_accounts() == []
+        assert repo.list_queued_chronological(account_id=real_acc.account_id) == []
+        assert repo.list_upload_runs(account_id=real_acc.account_id) == []
+        assert repo.get_valid_web_session("sess_real_1") is None
+        assert repo.get_setting(f"acct:{real_acc.account_id}:daily_upload_time") == ""
     finally:
         repo.close()

@@ -72,6 +72,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=TriggerSource.CLI.value,
         help="Herkunft des Laufs für das Audit-Protokoll.",
     )
+    parser.add_argument(
+        "--purge-test-data",
+        action="store_true",
+        help="Entfernt reservierte Testkonten/-daten (z.B. *@example.com) vollständig aus der Datenbank.",
+    )
     return parser
 
 
@@ -106,6 +111,22 @@ def main(argv: list[str] | None = None) -> int:
     repository = create_repository(base_settings)
 
     try:
+        if args.purge_test_data:
+            summary = repository.purge_test_data()
+            logging.info(
+                "Testdaten-Bereinigung abgeschlossen: accounts_deleted=%d, videos_deleted=%d, "
+                "runs_deleted=%d, sessions_deleted=%d, settings_deleted=%d, "
+                "purged_emails=%s, remaining_accounts=%d",
+                summary["accounts_deleted"],
+                summary["videos_deleted"],
+                summary["runs_deleted"],
+                summary["sessions_deleted"],
+                summary["settings_deleted"],
+                summary["purged_emails_masked"],
+                summary["remaining_accounts_count"],
+            )
+            return 0
+
         targets = _resolve_target_accounts(repository, base_settings, args.account_id)
 
         if args.check_due:

@@ -17,6 +17,24 @@ from src.domain.exceptions import InputValidationError
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _FILENAME_UNSAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
+_RESERVED_TEST_EMAIL_DOMAINS = frozenset(
+    {
+        "example.com",
+        "example.org",
+        "example.net",
+        "localhost",
+        "localhost.localdomain",
+    }
+)
+_RESERVED_TEST_EMAIL_SUFFIXES = (
+    ".example",
+    ".test",
+    ".invalid",
+    ".localhost",
+    ".example.com",
+    ".example.org",
+    ".example.net",
+)
 
 
 def sanitize_filename(raw_name: str, fallback: str = "video.mp4") -> str:
@@ -115,6 +133,20 @@ def validate_email_address(raw_email: str) -> str:
     if not _EMAIL_RE.match(cleaned):
         raise InputValidationError("E-Mail-Adresse entspricht nicht dem gültigen Format.")
     return cleaned
+
+
+def is_reserved_test_email(raw_email: str) -> bool:
+    """Erkennt reservierte Test- und Platzhalter-E-Mail-Domains (z.B. RFC 2606)."""
+    cleaned = (raw_email or "").strip()
+    if "@" not in cleaned:
+        return False
+    _, domain = cleaned.rsplit("@", 1)
+    normalized_domain = domain.strip().lower().rstrip(".")
+    if not normalized_domain:
+        return False
+    if normalized_domain in _RESERVED_TEST_EMAIL_DOMAINS:
+        return True
+    return any(normalized_domain.endswith(suffix) for suffix in _RESERVED_TEST_EMAIL_SUFFIXES)
 
 
 def mask_email_for_log(email: str) -> str:

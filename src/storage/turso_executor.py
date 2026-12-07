@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from collections.abc import Sequence
@@ -127,6 +128,13 @@ class TursoExecutor:
         return self._parse_pipeline_results(response_json)
 
     def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if (
+            os.getenv("PYTEST_CURRENT_TEST")
+            and getattr(self._session.post, "__func__", None) is requests.Session.post
+        ):
+            raise StorageConnectionError(
+                "Echte Turso-Cloud-Zugriffe sind während Pytest-Läufen strikt blockiert."
+            )
         for attempt in range(DEFAULT_HTTP_RETRIES + 1):
             try:
                 with self._lock:

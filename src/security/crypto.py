@@ -89,3 +89,17 @@ def decrypt_secret(
         raise GoogleAuthError(
             "OAuth-Token konnte nicht entschlüsselt werden (OAUTH_ENCRYPTION_KEY prüfen oder Konto neu verbinden)."
         ) from exc
+
+
+def has_valid_encrypted_token_format(token_blob: str) -> bool:
+    """Prüft rein strukturell, ob ein Token-String ein gültiges AES-256-GCM-Blob-Format besitzt."""
+    parts = (token_blob or "").strip().split(":", 2)
+    if len(parts) != 3 or parts[0] != _BLOB_VERSION:
+        return False
+    try:
+        nonce = base64.urlsafe_b64decode(parts[1].encode("ascii"))
+        ciphertext = base64.urlsafe_b64decode(parts[2].encode("ascii"))
+    except (binascii.Error, UnicodeEncodeError, ValueError):
+        return False
+    return len(nonce) == _NONCE_BYTES and len(ciphertext) >= 17
+
