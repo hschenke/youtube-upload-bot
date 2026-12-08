@@ -154,3 +154,32 @@ def test_send_upload_success_truncates_title_to_70_chars(monkeypatch) -> None:
 
     subject, _ = send_mock.call_args.args
     assert subject == f"[Youtube Upload] {'A' * 70}"
+
+
+def test_send_test_email_uses_upload_notification_template(monkeypatch) -> None:
+    settings = AppSettings(
+        resend_api_key="re_test_123",
+        email_to="recipient@example.com",
+        streamlit_app_url="https://example.streamlit.app",
+    )
+    channel = EmailNotificationChannel(settings)
+    deliver_mock = MagicMock(return_value=(True, ""))
+    monkeypatch.setattr(channel, "_deliver_with_detail", deliver_mock)
+
+    ok, detail = channel.send_test_email(
+        channel_label="Drone - Travel (user@example.com)",
+        remaining_in_queue=2,
+    )
+
+    assert ok is True
+    assert "recipient@example.com" in detail
+    recipient, subject, html_body = deliver_mock.call_args.args
+    assert recipient == "recipient@example.com"
+    assert subject.startswith("[Youtube Upload] ")
+    assert "E-Mail-Test erfolgreich" not in html_body
+    assert "Drone - Travel" in html_body
+    assert "user@example.com" not in html_body
+    assert "YouTube Short" in html_body
+    assert "Noch in Queue: <strong style='color:#f2cc60;'>2</strong>" in html_body
+    assert "Auf YouTube ansehen" in html_body
+    assert "Dashboard öffnen →" in html_body

@@ -27,6 +27,7 @@ from src.config.constants import (
     SUPPORTED_SCHEDULE_TIMEZONES,
 )
 from src.config.settings import AppSettings
+from src.domain.enums import VideoQueueStatus
 from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
 from src.notifications.email_channel import EmailNotificationChannel
@@ -333,7 +334,17 @@ def _render_runtime_settings_section(
                 mail_status.error("Kein Resend API-Key hinterlegt.")
             else:
                 with mail_status, st.spinner("Sende Test-E-Mail..."):
-                    ok, msg = EmailNotificationChannel(test_settings).send_test_email()
+                    remaining_in_queue = len(
+                        repository.list_videos(
+                            status=VideoQueueStatus.QUEUED,
+                            limit=1000,
+                            account_id=current_account.account_id,
+                        )
+                    )
+                    ok, msg = EmailNotificationChannel(test_settings).send_test_email(
+                        channel_label=current_account.youtube_channel_title or "",
+                        remaining_in_queue=remaining_in_queue,
+                    )
                 if ok:
                     mail_status.success(msg)
                 else:

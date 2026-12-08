@@ -11,6 +11,7 @@ import requests
 
 from src.config.constants import EMAIL_HTTP_TIMEOUT_SECONDS
 from src.config.settings import AppSettings
+from src.domain.enums import PrivacyStatus
 from src.domain.exceptions import InputValidationError
 from src.domain.models import UploadResult, UploadRunRecord
 from src.notifications.email_renderer import (
@@ -91,7 +92,13 @@ class EmailNotificationChannel:
         prefix = f"[{channel_label}] " if channel_label.strip() else ""
         return self._send(f"⚠️ {prefix}YouTube-Upload-Bot Fehler", html_body)
 
-    def send_test_email(self, override_recipient: str = "") -> tuple[bool, str]:
+    def send_test_email(
+        self,
+        override_recipient: str = "",
+        *,
+        channel_label: str = "",
+        remaining_in_queue: int = 3,
+    ) -> tuple[bool, str]:
         raw_to = override_recipient.strip() or self._settings.email_to.strip()
         if not raw_to:
             return False, "Keine Ziel-E-Mail-Adresse konfiguriert."
@@ -103,13 +110,24 @@ class EmailNotificationChannel:
         if not self.is_configured():
             return False, "E-Mail-Provider ist nicht vollständig konfiguriert."
 
-        html_body = (
-            "<div style='font-family:sans-serif;padding:20px;'>"
-            "<h2>✅ YouTube-Upload-Bot E-Mail-Test erfolgreich</h2>"
-            "<p>Dein Benachrichtigungskanal ist aktiv und einsatzbereit.</p></div>"
+        sample_result = UploadResult(
+            video_id="test_preview",
+            youtube_url="https://www.youtube.com",
+            title="Test-Benachrichtigung – Beispiel-Video",
+            description="",
+            tags=(),
+            privacy_status=PrivacyStatus.PUBLIC,
+        )
+        dash_url = build_dashboard_history_url(self._settings.streamlit_app_url)
+        html_body = render_upload_success_email(
+            sample_result,
+            profile_name="shorts",
+            remaining_in_queue=remaining_in_queue,
+            dashboard_url=dash_url,
+            channel_label=channel_label,
         )
         ok, detail = self._deliver_with_detail(
-            recipient, "✅ YouTube-Upload-Bot: Test-Benachrichtigung", html_body
+            recipient, f"[Youtube Upload] {sample_result.title[:70]}", html_body
         )
         if ok:
             return True, f"Test-E-Mail erfolgreich an {recipient} gesendet."
