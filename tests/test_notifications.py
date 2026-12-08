@@ -40,6 +40,7 @@ def test_render_upload_success_email_modern_card_and_stripped_email() -> None:
     assert "public" not in html_body
     assert "Verbleibende Videos in der Warteschlange" not in html_body
     assert "Noch in Queue: <strong style='color:#ffffff;'>19</strong>" in html_body
+    assert "⚠️" not in html_body
     assert "YouTube Short" in html_body
     assert "Peaceful Morning from a Galveston Porch | Texas Coast" in html_body
     assert "https://youtu.be/yt123" in html_body
@@ -62,8 +63,35 @@ def test_render_upload_success_email_omits_bare_email_channel_label() -> None:
 
     assert "user@example.com" not in html_body
     assert "Standard-Video" in html_body
-    assert "Noch in Queue: <strong style='color:#ffffff;'>0</strong>" in html_body
+    assert "Noch in Queue: <strong style='color:#ff7b72;'>0</strong>" in html_body
+    assert "Queue ist jetzt leer" in html_body
     assert "Dashboard öffnen →" not in html_body
+
+
+def test_render_upload_success_email_low_queue_warnings() -> None:
+    one_left = render_upload_success_email(
+        _sample_result(),
+        profile_name="shorts",
+        remaining_in_queue=1,
+    )
+    assert "Noch in Queue: <strong style='color:#f2cc60;'>1</strong>" in one_left
+    assert "⚠️ Nur noch 1 Video in der Queue – bald neue Videos nachlegen." in one_left
+
+    three_left = render_upload_success_email(
+        _sample_result(),
+        profile_name="shorts",
+        remaining_in_queue=3,
+    )
+    assert "Noch in Queue: <strong style='color:#f2cc60;'>3</strong>" in three_left
+    assert "⚠️ Queue wird bald leer – rechtzeitig neue Videos nachlegen." in three_left
+
+    four_left = render_upload_success_email(
+        _sample_result(),
+        profile_name="shorts",
+        remaining_in_queue=4,
+    )
+    assert "Noch in Queue: <strong style='color:#ffffff;'>4</strong>" in four_left
+    assert "⚠️" not in four_left
 
 
 def test_render_upload_success_email_escapes_html() -> None:

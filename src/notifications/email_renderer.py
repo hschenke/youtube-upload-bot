@@ -9,6 +9,8 @@ from urllib.parse import urlencode
 from src.domain.models import UploadResult, UploadRunRecord
 from src.security.sanitization import sanitize_display_url
 
+LOW_QUEUE_WARNING_THRESHOLD = 3
+
 
 def build_dashboard_history_url(base_url: str) -> str:
     """Erzeugt einen sicheren Direktlink zur Upload-Historie."""
@@ -43,6 +45,39 @@ def _format_channel_name(channel_label: str) -> str:
     if "@" in cleaned and " " not in cleaned:
         return ""
     return cleaned
+
+
+def _render_queue_status_box(remaining_in_queue: int) -> str:
+    """Rendert den Queue-Zähler inkl. Warnung bei leerer oder fast leerer Queue."""
+    remaining = max(0, int(remaining_in_queue))
+    if remaining == 0:
+        return (
+            "<div style='background:#2b1519;border:1px solid #6e2630;border-radius:10px;"
+            "padding:12px 14px;margin:0 0 20px 0;font-size:14px;color:#f0f6fc;'>"
+            "Noch in Queue: <strong style='color:#ff7b72;'>0</strong>"
+            "<div style='margin-top:4px;font-size:13px;color:#ffb4a9;'>"
+            "⚠️ Queue ist jetzt leer – bitte neue Videos im Dashboard hinzufügen.</div>"
+            "</div>"
+        )
+    if remaining <= LOW_QUEUE_WARNING_THRESHOLD:
+        warning_text = (
+            "⚠️ Nur noch 1 Video in der Queue – bald neue Videos nachlegen."
+            if remaining == 1
+            else "⚠️ Queue wird bald leer – rechtzeitig neue Videos nachlegen."
+        )
+        return (
+            "<div style='background:#261f12;border:1px solid #664d19;border-radius:10px;"
+            "padding:12px 14px;margin:0 0 20px 0;font-size:14px;color:#f0f6fc;'>"
+            f"Noch in Queue: <strong style='color:#f2cc60;'>{remaining}</strong>"
+            f"<div style='margin-top:4px;font-size:13px;color:#e3b341;'>{warning_text}</div>"
+            "</div>"
+        )
+    return (
+        "<div style='background:#161d27;border:1px solid #242d3d;border-radius:10px;"
+        "padding:11px 14px;margin:0 0 20px 0;font-size:14px;color:#c9d1d9;'>"
+        f"Noch in Queue: <strong style='color:#ffffff;'>{remaining}</strong>"
+        "</div>"
+    )
 
 
 def render_upload_success_email(
@@ -85,6 +120,8 @@ def render_upload_success_email(
             "</div>"
         )
 
+    queue_box = _render_queue_status_box(remaining_in_queue)
+
     return (
         "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:520px;"
         "background:#0f141c;color:#f0f6fc;border:1px solid #212836;"
@@ -95,10 +132,7 @@ def render_upload_success_email(
         f"{header_row}"
         "</table>"
         f"<div style='font-size:19px;line-height:1.35;font-weight:700;color:#ffffff;margin:0 0 16px 0;'>{safe_title}</div>"
-        "<div style='background:#161d27;border:1px solid #242d3d;border-radius:10px;"
-        "padding:11px 14px;margin:0 0 20px 0;font-size:14px;color:#c9d1d9;'>"
-        f"Noch in Queue: <strong style='color:#ffffff;'>{int(remaining_in_queue)}</strong>"
-        "</div>"
+        f"{queue_box}"
         "<div>"
         f"<a href='{safe_yt_url}' style='display:inline-block;background:#ff0033;color:#ffffff;"
         "padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;'>"
