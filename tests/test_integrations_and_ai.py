@@ -310,8 +310,10 @@ def test_email_notifications_resend_mock(monkeypatch: pytest.MonkeyPatch) -> Non
         channel_label="Helen and Holli (helen@example.com)",
     )
     assert len(sent_payloads) == 1
+    assert sent_payloads[0]["subject"] == "[Youtube Upload] Nice <Clip>"
     assert "Nice &lt;Clip&gt;" in sent_payloads[0]["html"]
-    assert "Helen and Holli (helen@example.com)" in sent_payloads[0]["html"]
+    assert "Helen and Holli" in sent_payloads[0]["html"]
+    assert "helen@example.com" not in sent_payloads[0]["html"]
     assert "YouTube Short" in sent_payloads[0]["html"]
     assert "https://youtube.com/shorts/yt_1" in sent_payloads[0]["html"]
     assert "https://ytbot.streamlit.app?view=history" in sent_payloads[0]["html"]

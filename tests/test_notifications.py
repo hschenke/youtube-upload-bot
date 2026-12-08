@@ -22,11 +22,11 @@ def _sample_result(title: str = "Peaceful Morning from a Galveston Porch | Texas
     )
 
 
-def test_render_upload_success_email_without_redundant_heading() -> None:
+def test_render_upload_success_email_modern_card_and_stripped_email() -> None:
     html_body = render_upload_success_email(
         _sample_result(),
         profile_name="shorts",
-        remaining_in_queue=5,
+        remaining_in_queue=19,
         dashboard_url="https://example.streamlit.app/?view=history",
         channel_label="Drone - Travel - Beach - Music (user@example.com)",
     )
@@ -34,25 +34,36 @@ def test_render_upload_success_email_without_redundant_heading() -> None:
     assert "Neues YouTube-Video hochgeladen" not in html_body
     assert "🎬" not in html_body
     assert "<h2" not in html_body
-    assert "<p style='margin-top:0;'><b>Kanal:</b> Drone - Travel - Beach - Music (user@example.com)</p>" in html_body
-    assert "<p><b>Titel:</b> Peaceful Morning from a Galveston Porch | Texas Coast</p>" in html_body
-    assert "<b>Format:</b> YouTube Short" in html_body
-    assert "<b>Sichtbarkeit:</b> public" in html_body
-    assert "<b>Verbleibende Videos in der Warteschlange:</b> 5" in html_body
+    assert "Drone - Travel - Beach - Music" in html_body
+    assert "user@example.com" not in html_body
+    assert "Sichtbarkeit" not in html_body
+    assert "public" not in html_body
+    assert "Verbleibende Videos in der Warteschlange" not in html_body
+    assert "Noch in Queue: <strong style='color:#ffffff;'>19</strong>" in html_body
+    assert "YouTube Short" in html_body
+    assert "Peaceful Morning from a Galveston Porch | Texas Coast" in html_body
     assert "https://youtu.be/yt123" in html_body
     assert "https://example.streamlit.app/?view=history" in html_body
 
+    yt_idx = html_body.index("Auf YouTube ansehen")
+    dash_idx = html_body.index("Dashboard öffnen →")
+    assert dash_idx > yt_idx
+    assert "<div><a href='https://youtu.be/yt123'" in html_body
+    assert "<div style='margin-top:12px;'><a href='https://example.streamlit.app/?view=history'" in html_body
 
-def test_render_upload_success_email_without_channel_sets_margin_on_title() -> None:
+
+def test_render_upload_success_email_omits_bare_email_channel_label() -> None:
     html_body = render_upload_success_email(
         _sample_result(),
         profile_name="standard",
         remaining_in_queue=0,
+        channel_label="user@example.com",
     )
 
-    assert "<b>Kanal:</b>" not in html_body
-    assert "<p style='margin-top:0;'><b>Titel:</b> Peaceful Morning from a Galveston Porch | Texas Coast</p>" in html_body
-    assert "<b>Format:</b> Standard-Video" in html_body
+    assert "user@example.com" not in html_body
+    assert "Standard-Video" in html_body
+    assert "Noch in Queue: <strong style='color:#ffffff;'>0</strong>" in html_body
+    assert "Dashboard öffnen →" not in html_body
 
 
 def test_render_upload_success_email_escapes_html() -> None:
@@ -60,15 +71,16 @@ def test_render_upload_success_email_escapes_html() -> None:
         _sample_result(title="<script>alert('xss')</script>"),
         profile_name="shorts",
         remaining_in_queue=1,
-        channel_label="<b>Channel</b>",
+        channel_label="<b>Channel</b> (user@example.com)",
     )
 
     assert "<script>" not in html_body
     assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt;" in html_body
     assert "&lt;b&gt;Channel&lt;/b&gt;" in html_body
+    assert "user@example.com" not in html_body
 
 
-def test_send_upload_success_uses_simplified_subject(monkeypatch) -> None:
+def test_send_upload_success_uses_bracketed_subject(monkeypatch) -> None:
     settings = AppSettings(
         resend_api_key="re_test_123",
         email_to="recipient@example.com",
@@ -87,11 +99,11 @@ def test_send_upload_success_uses_simplified_subject(monkeypatch) -> None:
 
     assert sent is True
     subject, html_body = send_mock.call_args.args
-    assert subject == "New Youtube Upload: Peaceful Morning from a Galveston Porch | Texas Coast"
+    assert subject == "[Youtube Upload] Peaceful Morning from a Galveston Porch | Texas Coast"
     assert "🎬" not in subject
     assert "Hochgeladen" not in subject
-    assert "[Drone" not in subject
-    assert "<b>Kanal:</b> Drone - Travel - Beach - Music (user@example.com)" in html_body
+    assert "Drone - Travel - Beach - Music" in html_body
+    assert "user@example.com" not in html_body
 
 
 def test_send_upload_success_truncates_title_to_70_chars(monkeypatch) -> None:
@@ -113,4 +125,4 @@ def test_send_upload_success_truncates_title_to_70_chars(monkeypatch) -> None:
     )
 
     subject, _ = send_mock.call_args.args
-    assert subject == f"New Youtube Upload: {'A' * 70}"
+    assert subject == f"[Youtube Upload] {'A' * 70}"

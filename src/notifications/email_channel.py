@@ -53,7 +53,7 @@ class EmailNotificationChannel:
             dashboard_url=dash_url,
             channel_label=channel_label,
         )
-        return self._send(f"New Youtube Upload: {result.title[:70]}", html_body)
+        return self._send(f"[Youtube Upload] {result.title[:70]}", html_body)
 
     def send_empty_queue_notice(
         self,

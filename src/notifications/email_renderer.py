@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from urllib.parse import urlencode
 
 from src.domain.models import UploadResult, UploadRunRecord
@@ -33,6 +34,17 @@ def _format_video_type(profile_name: str) -> str:
     return profile_name.strip()
 
 
+def _format_channel_name(channel_label: str) -> str:
+    """Extrahiert den reinen Kanalnamen ohne angehängte E-Mail-Adresse."""
+    raw = (channel_label or "").strip()
+    if not raw:
+        return ""
+    cleaned = re.sub(r"\s*\([^()]*@[^()]*\)\s*$", "", raw).strip()
+    if "@" in cleaned and " " not in cleaned:
+        return ""
+    return cleaned
+
+
 def render_upload_success_email(
     result: UploadResult,
     *,
@@ -41,43 +53,59 @@ def render_upload_success_email(
     dashboard_url: str = "",
     channel_label: str = "",
 ) -> str:
-    """Erzeugt eine saubere HTML-Mail nach erfolgreichem YouTube-Upload."""
+    """Erzeugt eine saubere, moderne HTML-Mail nach erfolgreichem YouTube-Upload."""
     safe_title = html.escape(result.title)
     safe_format = html.escape(_format_video_type(profile_name))
     safe_yt_url = html.escape(sanitize_display_url(result.youtube_url), quote=True)
-    safe_privacy = html.escape(result.privacy_status.value)
-    has_channel = bool(channel_label.strip())
-    channel_line = (
-        f"<p style='margin-top:0;'><b>Kanal:</b> {html.escape(channel_label.strip())}</p>"
-        if has_channel
-        else ""
-    )
-    title_line = (
-        f"<p><b>Titel:</b> {safe_title}</p>"
-        if has_channel
-        else f"<p style='margin-top:0;'><b>Titel:</b> {safe_title}</p>"
-    )
+    channel_name = _format_channel_name(channel_label)
+    safe_channel = html.escape(channel_name)
 
-    dash_btn = ""
+    badge_html = (
+        "<span style='display:inline-block;background:#1e2633;color:#c9d1d9;"
+        "border:1px solid #303a4b;border-radius:999px;padding:3px 10px;"
+        f"font-size:12px;font-weight:600;'>{safe_format}</span>"
+    )
+    if safe_channel:
+        header_row = (
+            "<tr>"
+            f"<td style='font-size:13px;font-weight:600;color:#9aa4b2;vertical-align:middle;'>{safe_channel}</td>"
+            f"<td style='text-align:right;vertical-align:middle;white-space:nowrap;'>{badge_html}</td>"
+            "</tr>"
+        )
+    else:
+        header_row = f"<tr><td style='vertical-align:middle;'>{badge_html}</td></tr>"
+
+    dash_block = ""
     if dashboard_url:
         safe_dash = html.escape(sanitize_display_url(dashboard_url), quote=True)
-        dash_btn = (
-            f"<a href='{safe_dash}' style='margin-left:10px;color:#58a6ff;"
-            "text-decoration:none;font-size:14px;'>Dashboard öffnen →</a>"
+        dash_block = (
+            "<div style='margin-top:12px;'>"
+            f"<a href='{safe_dash}' style='color:#79c0ff;text-decoration:none;"
+            "font-size:13px;font-weight:500;'>Dashboard öffnen →</a>"
+            "</div>"
         )
 
     return (
-        "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:600px;"
-        "padding:20px;background:#0d1117;color:#f0f6fc;border-radius:10px;'>"
-        f"{channel_line}"
-        f"{title_line}"
-        f"<p><b>Format:</b> {safe_format} &nbsp;|&nbsp; <b>Sichtbarkeit:</b> {safe_privacy}</p>"
-        f"<p><b>Verbleibende Videos in der Warteschlange:</b> {int(remaining_in_queue)}</p>"
-        "<p style='margin-top:20px;'>"
-        f"<a href='{safe_yt_url}' style='background:#ff0033;color:#ffffff;"
-        "padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:bold;'>"
+        "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:520px;"
+        "background:#0f141c;color:#f0f6fc;border:1px solid #212836;"
+        "border-radius:14px;overflow:hidden;'>"
+        "<div style='height:3px;background:#ff0033;'></div>"
+        "<div style='padding:24px 24px 22px 24px;'>"
+        "<table role='presentation' style='width:100%;border-collapse:collapse;margin-bottom:14px;'>"
+        f"{header_row}"
+        "</table>"
+        f"<div style='font-size:19px;line-height:1.35;font-weight:700;color:#ffffff;margin:0 0 16px 0;'>{safe_title}</div>"
+        "<div style='background:#161d27;border:1px solid #242d3d;border-radius:10px;"
+        "padding:11px 14px;margin:0 0 20px 0;font-size:14px;color:#c9d1d9;'>"
+        f"Noch in Queue: <strong style='color:#ffffff;'>{int(remaining_in_queue)}</strong>"
+        "</div>"
+        "<div>"
+        f"<a href='{safe_yt_url}' style='display:inline-block;background:#ff0033;color:#ffffff;"
+        "padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;'>"
         "Auf YouTube ansehen</a>"
-        f"{dash_btn}</p></div>"
+        "</div>"
+        f"{dash_block}"
+        "</div></div>"
     )
 
 
