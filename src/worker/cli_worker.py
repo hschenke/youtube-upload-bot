@@ -9,6 +9,14 @@ import sys
 from src.config.settings import AppSettings, load_app_settings
 from src.domain.enums import PrivacyStatus, RunStatus, TriggerSource
 from src.domain.models import GoogleAccountRecord
+from src.notifications.email_channel import EmailNotificationChannel
+from src.security.sanitization import mask_email_for_log
+from src.security.token_expiry import (
+    evaluate_token_expiry,
+    format_expiry_timestamp_local,
+    format_remaining_duration_de,
+    should_send_expiry_reminder,
+)
 from src.storage.repository import SqlBotRepository, create_repository
 from src.worker.pipeline import UploadPipelineService
 from src.worker.schedule import is_daily_upload_due
@@ -96,6 +104,62 @@ def _resolve_target_accounts(
     return []
 
 
+def _format_account_channel_label(account: GoogleAccountRecord) -> str:
+    title = (account.youtube_channel_title or "").strip()
+    if title:
+        return f"{title} ({account.email})"
+    return account.email
+
+
+def _check_and_notify_expiring_tokens(
+    targets: list[GoogleAccountRecord | None],
+    base_settings: AppSettings,
+    repository: SqlBotRepository,
+) -> int:
+    """Prüft alle verbundenen Konten auf ablaufende Refresh Tokens und versendet Erinnerungen."""
+    sent_count = 0
+    for account in targets:
+        if account is None:
+            continue
+        try:
+            status = evaluate_token_expiry(account)
+            if not should_send_expiry_reminder(account, status) or status.expires_at_utc is None:
+                continue
+
+            acct_settings = repository.load_runtime_settings(
+                base_settings,
+                account_id=account.account_id,
+            )
+            expires_display = format_expiry_timestamp_local(
+                status.expires_at_utc,
+                acct_settings.schedule_timezone,
+            )
+            remaining_label = format_remaining_duration_de(status.remaining_seconds or 0)
+            sent = EmailNotificationChannel(acct_settings).send_token_expiry_reminder(
+                channel_label=_format_account_channel_label(account),
+                account_email=account.email,
+                expires_at_display=expires_display,
+                remaining_label=remaining_label,
+                is_expired=status.is_expired,
+                is_urgent=status.is_urgent,
+            )
+            if sent:
+                repository.mark_token_expiry_notified(account.account_id, status.stage)
+                sent_count += 1
+                logging.info(
+                    "Token-Ablauf-Erinnerung (%s) für %s versendet.",
+                    status.stage,
+                    mask_email_for_log(account.email),
+                )
+        except Exception as exc:
+            logging.warning(
+                "Token-Ablaufprüfung für Konto '%s' fehlgeschlagen (%s).",
+                account.account_id,
+                type(exc).__name__,
+            )
+    return sent_count
+
+
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -109,6 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         targets = _resolve_target_accounts(repository, base_settings, args.account_id)
 
         if args.check_due:
+            _check_and_notify_expiring_tokens(targets, base_settings, repository)
             any_due = False
             for account in targets:
                 acct_id = account.account_id if account is not None else ""
@@ -133,6 +198,9 @@ def main(argv: list[str] | None = None) -> int:
         if not targets:
             logging.warning("Keine verbundenen Google-Konten gefunden.")
             return 0
+
+        if not args.dry_run:
+            _check_and_notify_expiring_tokens(targets, base_settings, repository)
 
         any_failed = False
         privacy_override = PrivacyStatus(args.privacy) if args.privacy else None

@@ -31,6 +31,7 @@ from src.config.settings import AppSettings
 from src.domain.exceptions import GoogleAuthError
 from src.domain.models import GoogleAccountRecord
 from src.security.crypto import decrypt_secret, encrypt_secret
+from src.security.token_expiry import parse_refresh_token_expires_at
 
 if TYPE_CHECKING:
     from src.storage.repository import SqlBotRepository
@@ -216,6 +217,9 @@ class GoogleWebOAuthFlow:
         raw_refresh = str(token_payload.get("refresh_token") or "").strip()
         if raw_refresh:
             encrypted_refresh = encrypt_secret(raw_refresh, self._settings.oauth_encryption_key)
+            refresh_token_expires_at = parse_refresh_token_expires_at(token_payload)
+            notified_stage = ""
+            notified_at: str | None = None
         else:
             existing = repository.get_google_account(account_id)
             if existing is None or not existing.encrypted_refresh_token:
@@ -224,6 +228,9 @@ class GoogleWebOAuthFlow:
                     "entfernen und erneut anmelden."
                 )
             encrypted_refresh = existing.encrypted_refresh_token
+            refresh_token_expires_at = existing.refresh_token_expires_at
+            notified_stage = existing.token_expiry_notified_stage
+            notified_at = existing.token_expiry_notified_at
 
         channel_id, channel_title = self._fetch_youtube_channel_best_effort(access_token)
         scopes_str = str(token_payload.get("scope") or "").strip()
@@ -238,6 +245,9 @@ class GoogleWebOAuthFlow:
             encrypted_refresh_token=encrypted_refresh,
             scopes=scopes,
             is_active=True,
+            refresh_token_expires_at=refresh_token_expires_at,
+            token_expiry_notified_stage=notified_stage,
+            token_expiry_notified_at=notified_at,
         )
         repository.upsert_google_account(record, set_active=True)
         saved = repository.get_google_account(account_id) or record

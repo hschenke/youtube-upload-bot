@@ -17,8 +17,10 @@ from src.domain.models import UploadResult, UploadRunRecord
 from src.notifications.email_renderer import (
     build_dashboard_history_url,
     build_dashboard_queue_url,
+    build_dashboard_settings_url,
     render_empty_queue_email,
     render_run_error_email,
+    render_token_expiry_reminder_email,
     render_upload_success_email,
 )
 from src.security.sanitization import mask_email_for_log, validate_email_address
@@ -91,6 +93,38 @@ class EmailNotificationChannel:
         )
         prefix = f"[{channel_label}] " if channel_label.strip() else ""
         return self._send(f"⚠️ {prefix}YouTube-Upload-Bot Fehler", html_body)
+
+    def send_token_expiry_reminder(
+        self,
+        *,
+        channel_label: str,
+        account_email: str,
+        expires_at_display: str,
+        remaining_label: str,
+        is_expired: bool,
+        is_urgent: bool,
+    ) -> bool:
+        """Sendet eine rechtzeitige Erinnerung, wenn ein Google Refresh Token bald abläuft."""
+        if not self._settings.notify_on_error:
+            return False
+        settings_url = build_dashboard_settings_url(self._settings.streamlit_app_url)
+        html_body = render_token_expiry_reminder_email(
+            channel_label=channel_label,
+            account_email=account_email,
+            expires_at_display=expires_at_display,
+            remaining_label=remaining_label,
+            is_expired=is_expired,
+            is_urgent=is_urgent,
+            dashboard_url=settings_url,
+        )
+        prefix = f"[{channel_label}] " if channel_label.strip() else ""
+        if is_expired:
+            subject = f"🚨 {prefix}Google-Anmeldung abgelaufen – bitte neu verbinden"
+        elif is_urgent:
+            subject = f"⏰ {prefix}Dringend: Google-Anmeldung läuft in {remaining_label} ab"
+        else:
+            subject = f"⏰ {prefix}Erinnerung: Google-Anmeldung läuft bald ab"
+        return self._send(subject, html_body)
 
     def send_test_email(
         self,

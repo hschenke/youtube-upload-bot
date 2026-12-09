@@ -6,9 +6,14 @@ import streamlit as st
 
 from src.__version__ import __version__
 from src.config.settings import AppSettings, load_app_settings
-from src.domain.exceptions import GoogleAuthError
+from src.domain.exceptions import BotError, GoogleAuthError
 from src.domain.models import GoogleAccountRecord
 from src.security.google_oauth import GoogleWebOAuthFlow
+from src.security.token_expiry import (
+    evaluate_token_expiry,
+    format_expiry_timestamp_local,
+    format_remaining_duration_de,
+)
 from src.security.web_session import issue_web_session_cookie
 from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
@@ -35,6 +40,7 @@ _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
 _LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
 _LAST_QUERY_VIEW_KEY = "ytbot_last_query_view"
+_DEFAULT_LOCAL_REDIRECT = "http://localhost:8501"
 
 _NAV_PAGES = ("🎬 Queue", "📺 Historie", "🛠️ YT-Verwaltung", "⚙️ Settings")
 _VIEW_TO_PAGE: dict[str, str] = {
@@ -225,6 +231,69 @@ def _render_top_shell(
     return resolved_page
 
 
+def _render_token_expiry_banner(
+    global_settings: AppSettings,
+    account_settings: AppSettings,
+    current_account: GoogleAccountRecord,
+    accounts: list[GoogleAccountRecord],
+) -> None:
+    """Zeigt über die volle Breite einen Hinweis, wenn ein Google-Refresh-Token bald abläuft."""
+    ordered_accounts: list[GoogleAccountRecord] = [current_account]
+    seen_ids = {current_account.account_id}
+    for acc in accounts:
+        if acc.account_id not in seen_ids:
+            ordered_accounts.append(acc)
+            seen_ids.add(acc.account_id)
+
+    expired_lines: list[str] = []
+    warning_lines: list[str] = []
+    tz_name = account_settings.schedule_timezone
+    for acc in ordered_accounts:
+        status = evaluate_token_expiry(acc)
+        if not (status.is_expired or status.is_expiring_soon) or status.expires_at_utc is None:
+            continue
+        label = (
+            f"{acc.youtube_channel_title} ({acc.email})"
+            if (acc.youtube_channel_title or "").strip()
+            else acc.email
+        )
+        expires_str = format_expiry_timestamp_local(status.expires_at_utc, tz_name)
+        if status.is_expired:
+            expired_lines.append(f"**{label}** (abgelaufen am {expires_str})")
+        else:
+            remaining_str = format_remaining_duration_de(status.remaining_seconds or 0)
+            warning_lines.append(f"**{label}** ({remaining_str}, bis {expires_str})")
+
+    if not expired_lines and not warning_lines:
+        return
+
+    if expired_lines:
+        st.error(
+            "🚨 Google-Anmeldung abgelaufen – bitte neu verbinden, damit Uploads wieder laufen: "
+            + " | ".join(expired_lines)
+        )
+    if warning_lines:
+        st.warning(
+            "⏰ Google-Anmeldung läuft bald ab – bitte rechtzeitig neu verbinden: "
+            + " | ".join(warning_lines)
+        )
+
+    redirect_uri = global_settings.streamlit_app_url.strip() or _DEFAULT_LOCAL_REDIRECT
+    try:
+        auth_url = GoogleWebOAuthFlow(global_settings).build_stateless_authorization_url(
+            redirect_uri=redirect_uri,
+            next_view=str(st.query_params.get("view", "") or "queue"),
+        )
+        st.link_button(
+            "🔗 Google-Konto jetzt neu verbinden",
+            auth_url,
+            type="primary",
+            width="stretch",
+        )
+    except BotError:
+        pass
+
+
 def run_streamlit_app() -> None:
     """Initialisiert Seite, OAuth-Callback, Cookie-Login, Top-Navigation und Teilansicht."""
     st.set_page_config(
@@ -263,6 +332,7 @@ def run_streamlit_app() -> None:
 
     selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
     st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
+    _render_token_expiry_banner(global_settings, account_settings, current_account, accounts)
 
     if selected_page == "🎬 Queue":
         render_queue_view(account_settings, repository, current_account, accounts)

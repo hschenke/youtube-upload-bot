@@ -62,6 +62,9 @@ jobs:
           PYTHONUNBUFFERED: "1"
           TURSO_URL: ${{ secrets.TURSO_URL }}
           TURSO_KEY: ${{ secrets.TURSO_KEY }}
+          OAUTH_ENCRYPTION_KEY: ${{ secrets.OAUTH_ENCRYPTION_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
         run: |
           python -m src.worker.cli_worker --check-due >> "$GITHUB_OUTPUT"
 

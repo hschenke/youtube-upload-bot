@@ -117,6 +117,10 @@ class SqlBotRepository:
             str(row.get("name") or "").strip().lower()
             for row in self._executor.execute("PRAGMA table_info(upload_runs)").rows
         }
+        g_cols = {
+            str(row.get("name") or "").strip().lower()
+            for row in self._executor.execute("PRAGMA table_info(google_accounts)").rows
+        }
         migrations: list[tuple[str, tuple[object, ...]]] = []
         if "drive_web_url" not in q_cols:
             migrations.append(("ALTER TABLE video_queue ADD COLUMN drive_web_url TEXT", ()))
@@ -133,6 +137,22 @@ class SqlBotRepository:
         if "account_id" not in r_cols:
             migrations.append(
                 ("ALTER TABLE upload_runs ADD COLUMN account_id TEXT NOT NULL DEFAULT ''", ())
+            )
+        if "refresh_token_expires_at" not in g_cols:
+            migrations.append(
+                ("ALTER TABLE google_accounts ADD COLUMN refresh_token_expires_at TEXT", ())
+            )
+        if "token_expiry_notified_stage" not in g_cols:
+            migrations.append(
+                (
+                    "ALTER TABLE google_accounts ADD COLUMN token_expiry_notified_stage "
+                    "TEXT NOT NULL DEFAULT ''",
+                    (),
+                )
+            )
+        if "token_expiry_notified_at" not in g_cols:
+            migrations.append(
+                ("ALTER TABLE google_accounts ADD COLUMN token_expiry_notified_at TEXT", ())
             )
         migrations.extend(
             [
@@ -1277,8 +1297,9 @@ class SqlBotRepository:
                 INSERT INTO google_accounts (
                     account_id, email, display_name, youtube_channel_id,
                     youtube_channel_title, encrypted_refresh_token, scopes_json,
-                    is_active, connected_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    is_active, connected_at, updated_at,
+                    refresh_token_expires_at, token_expiry_notified_stage, token_expiry_notified_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(account_id) DO UPDATE SET
                     email = excluded.email,
                     display_name = excluded.display_name,
@@ -1287,7 +1308,10 @@ class SqlBotRepository:
                     encrypted_refresh_token = excluded.encrypted_refresh_token,
                     scopes_json = excluded.scopes_json,
                     is_active = excluded.is_active,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    refresh_token_expires_at = excluded.refresh_token_expires_at,
+                    token_expiry_notified_stage = excluded.token_expiry_notified_stage,
+                    token_expiry_notified_at = excluded.token_expiry_notified_at
                 """,
                 (
                     account.account_id,
@@ -1300,10 +1324,36 @@ class SqlBotRepository:
                     1 if (set_active or account.is_active) else 0,
                     account.connected_at or now,
                     now,
+                    account.refresh_token_expires_at,
+                    account.token_expiry_notified_stage,
+                    account.token_expiry_notified_at,
                 ),
             )
         )
         self._executor.execute_batch(statements)
+
+    def mark_token_expiry_notified(
+        self,
+        account_id: str,
+        stage: str,
+        *,
+        notified_at: str | None = None,
+    ) -> None:
+        """Speichert die zuletzt gemeldete Token-Ablaufstufe für ein Google-Konto."""
+        clean_id = account_id.strip()
+        if not clean_id:
+            return
+        now = utc_now_iso()
+        self._executor.execute(
+            """
+            UPDATE google_accounts
+            SET token_expiry_notified_stage = ?,
+                token_expiry_notified_at = ?,
+                updated_at = ?
+            WHERE account_id = ?
+            """,
+            (stage.strip(), notified_at or now, now, clean_id),
+        )
 
     def list_google_accounts(self) -> list[GoogleAccountRecord]:
         res = self._executor.execute(

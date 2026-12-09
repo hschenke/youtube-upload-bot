@@ -106,7 +106,10 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         scopes_json TEXT NOT NULL DEFAULT '[]',
         is_active INTEGER NOT NULL DEFAULT 0,
         connected_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        refresh_token_expires_at TEXT,
+        token_expiry_notified_stage TEXT NOT NULL DEFAULT '',
+        token_expiry_notified_at TEXT
     )
     """,
     """

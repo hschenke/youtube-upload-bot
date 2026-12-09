@@ -158,6 +158,13 @@ def row_to_google_account(row: Mapping[str, Any]) -> GoogleAccountRecord:
         is_active=bool(int(row.get("is_active", 0))),
         connected_at=str(row.get("connected_at") or ""),
         updated_at=str(row.get("updated_at") or ""),
+        refresh_token_expires_at=(
+            str(row["refresh_token_expires_at"]) if row.get("refresh_token_expires_at") else None
+        ),
+        token_expiry_notified_stage=str(row.get("token_expiry_notified_stage") or ""),
+        token_expiry_notified_at=(
+            str(row["token_expiry_notified_at"]) if row.get("token_expiry_notified_at") else None
+        ),
     )
 
 

@@ -27,6 +27,15 @@ def build_dashboard_queue_url(base_url: str) -> str:
     return "" if safe_base == "#" else safe_base
 
 
+def build_dashboard_settings_url(base_url: str) -> str:
+    """Erzeugt einen sicheren Direktlink zu den Dashboard-Einstellungen."""
+    safe_base = sanitize_display_url(base_url)
+    if safe_base == "#":
+        return ""
+    sep = "&" if "?" in safe_base else "?"
+    return f"{safe_base}{sep}{urlencode({'view': 'settings'})}"
+
+
 def _format_video_type(profile_name: str) -> str:
     clean = (profile_name or "").strip().lower()
     if clean == "shorts":
@@ -201,4 +210,86 @@ def render_run_error_email(
         "<p><b>Fehlermeldung:</b></p>"
         f"<pre style='background:#161b22;padding:12px;border-radius:6px;white-space:pre-wrap;'>{safe_err}</pre>"
         f"{dash_hint}</div>"
+    )
+
+
+def render_token_expiry_reminder_email(
+    *,
+    channel_label: str,
+    account_email: str,
+    expires_at_display: str,
+    remaining_label: str,
+    is_expired: bool,
+    is_urgent: bool,
+    dashboard_url: str = "",
+) -> str:
+    """Erzeugt eine proaktive Erinnerungs-E-Mail vor bzw. bei Ablauf eines Google Refresh Tokens."""
+    safe_channel = html.escape(channel_label.strip() or account_email.strip() or "Google-Konto")
+    safe_email = html.escape(account_email.strip())
+    safe_expires = html.escape(expires_at_display.strip() or "bald")
+    safe_remaining = html.escape(remaining_label.strip() or "bald")
+
+    if is_expired:
+        accent_color = "#ff7b72"
+        title_text = "🚨 Google-Anmeldung abgelaufen – jetzt neu verbinden"
+        status_line = (
+            "Der OAuth Refresh Token für diesen Kanal ist abgelaufen. "
+            "Automatische YouTube-Uploads schlagen fehl, bis du das Konto neu anmeldest."
+        )
+    elif is_urgent:
+        accent_color = "#ff7b72"
+        title_text = "⏰ Dringend: Google-Anmeldung läuft sehr bald ab"
+        status_line = (
+            f"Der OAuth Refresh Token läuft in <b>{safe_remaining}</b> "
+            f"(am <b>{safe_expires}</b>) ab. Bitte melde dich jetzt im Dashboard neu an, "
+            "damit geplante Uploads ohne Unterbrechung weiterlaufen."
+        )
+    else:
+        accent_color = "#f2cc60"
+        title_text = "⏰ Erinnerung: Google-Anmeldung läuft bald ab"
+        status_line = (
+            f"Der OAuth Refresh Token läuft in <b>{safe_remaining}</b> "
+            f"(am <b>{safe_expires}</b>) ab. Verbinde dein Google-Konto rechtzeitig neu, "
+            "damit der Bot weiterhin Videos hochladen kann."
+        )
+
+    account_row = (
+        f"<p style='margin:0 0 8px 0;color:#c9d1d9;'><b>Konto:</b> {safe_channel}"
+        + (f" ({safe_email})" if safe_email and safe_email not in safe_channel else "")
+        + "</p>"
+    )
+
+    cta_html = ""
+    if dashboard_url:
+        safe_dash = html.escape(sanitize_display_url(dashboard_url), quote=True)
+        cta_html = (
+            "<div style='margin:18px 0;'>"
+            f"<a href='{safe_dash}' style='display:inline-block;background:#ff0033;color:#ffffff;"
+            "padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;font-size:14px;'>"
+            "🔗 Jetzt im Dashboard neu anmelden</a>"
+            "</div>"
+        )
+
+    tip_box = (
+        "<div style='background:#161d27;border:1px solid #242d3d;border-radius:8px;"
+        "padding:12px 14px;margin-top:16px;font-size:13px;color:#9aa4b2;'>"
+        "<b>Hinweis (Google Cloud Testing-Modus):</b> Solange die OAuth-App in Google Cloud im "
+        "Status <i>Testing</i> steht, laufen Refresh Tokens automatisch nach 7 Tagen ab. "
+        "Wenn du den Status in der Google Cloud Console auf <i>Production</i> (In Produktion) umstellst, "
+        "bleibt die Anmeldung dauerhaft gültig."
+        "</div>"
+    )
+
+    return (
+        "<div style='font-family:Segoe UI,Arial,sans-serif;max-width:560px;"
+        "background:#0f141c;color:#f0f6fc;border:1px solid #212836;"
+        "border-radius:14px;overflow:hidden;'>"
+        f"<div style='height:3px;background:{accent_color};'></div>"
+        "<div style='padding:24px;'>"
+        f"<h2 style='margin:0 0 14px 0;font-size:18px;color:{accent_color};'>{title_text}</h2>"
+        f"{account_row}"
+        f"<p style='margin:0 0 14px 0;font-size:14px;line-height:1.5;color:#f0f6fc;'>{status_line}</p>"
+        f"{cta_html}"
+        f"{tip_box}"
+        "</div></div>"
     )

@@ -228,6 +228,9 @@ class GoogleAccountRecord:
     is_active: bool = False
     connected_at: str = ""
     updated_at: str = ""
+    refresh_token_expires_at: str | None = None
+    token_expiry_notified_stage: str = ""
+    token_expiry_notified_at: str | None = None
 
 
 @dataclass(frozen=True)

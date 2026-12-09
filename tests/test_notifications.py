@@ -8,7 +8,11 @@ from src.config.settings import AppSettings
 from src.domain.enums import PrivacyStatus
 from src.domain.models import UploadResult
 from src.notifications.email_channel import EmailNotificationChannel
-from src.notifications.email_renderer import render_upload_success_email
+from src.notifications.email_renderer import (
+    build_dashboard_settings_url,
+    render_token_expiry_reminder_email,
+    render_upload_success_email,
+)
 
 
 def _sample_result(title: str = "Peaceful Morning from a Galveston Porch | Texas Coast") -> UploadResult:
@@ -183,3 +187,58 @@ def test_send_test_email_uses_upload_notification_template(monkeypatch) -> None:
     assert "Noch in Queue: <strong style='color:#f2cc60;'>2</strong>" in html_body
     assert "Auf YouTube ansehen" in html_body
     assert "Dashboard öffnen →" in html_body
+
+
+def test_render_and_send_token_expiry_reminder_email(monkeypatch) -> None:
+    assert (
+        build_dashboard_settings_url("https://example.streamlit.app")
+        == "https://example.streamlit.app?view=settings"
+    )
+
+    warning_html = render_token_expiry_reminder_email(
+        channel_label="Drone <Travel>",
+        account_email="user@example.com",
+        expires_at_display="Mi, 16.12.2026 - 12:00",
+        remaining_label="ca. 1 Tag 12 Std.",
+        is_expired=False,
+        is_urgent=False,
+        dashboard_url="https://example.streamlit.app?view=settings",
+    )
+    assert "&lt;Travel&gt;" in warning_html
+    assert "ca. 1 Tag 12 Std." in warning_html
+    assert "Jetzt im Dashboard neu anmelden" in warning_html
+    assert "Testing" in warning_html
+
+    expired_html = render_token_expiry_reminder_email(
+        channel_label="My Channel",
+        account_email="user@example.com",
+        expires_at_display="Mi, 16.12.2026 - 12:00",
+        remaining_label="abgelaufen",
+        is_expired=True,
+        is_urgent=False,
+    )
+    assert "Google-Anmeldung abgelaufen" in expired_html
+
+    settings = AppSettings(
+        resend_api_key="re_test_123",
+        email_to="recipient@example.com",
+        notify_on_error=True,
+        streamlit_app_url="https://example.streamlit.app",
+    )
+    channel = EmailNotificationChannel(settings)
+    send_mock = MagicMock(return_value=True)
+    monkeypatch.setattr(channel, "_send", send_mock)
+
+    ok = channel.send_token_expiry_reminder(
+        channel_label="Drone (user@example.com)",
+        account_email="user@example.com",
+        expires_at_display="Mi, 16.12.2026 - 12:00",
+        remaining_label="ca. 5 Std.",
+        is_expired=False,
+        is_urgent=True,
+    )
+    assert ok is True
+    subject, body = send_mock.call_args.args
+    assert "Dringend" in subject
+    assert "ca. 5 Std." in body
+    assert "https://example.streamlit.app?view=settings" in body

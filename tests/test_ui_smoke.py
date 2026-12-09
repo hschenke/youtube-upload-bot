@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -648,4 +648,46 @@ def test_history_view_lazy_views_and_15min_cache_apptest(
     assert len(fetch_calls) == 2
 
     state.invalidate_youtube_views_cache()
+    ui_app._get_shared_repository.clear()
+
+
+def test_token_expiry_banner_and_settings_status_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "ui_expiry.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc = GoogleAccountRecord(
+            account_id="acc_exp_ui",
+            email="exp-ui@example.com",
+            display_name="Expiry UI",
+            youtube_channel_id="ch_exp_ui",
+            youtube_channel_title="Expiry Channel",
+            encrypted_refresh_token="enc_exp_ui",
+            refresh_token_expires_at=(datetime.now(UTC) + timedelta(hours=20)).isoformat(),
+        )
+        repo.upsert_google_account(acc, set_active=True)
+    finally:
+        repo.close()
+
+    def _run_settings_with_expiry() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_settings_with_expiry)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_exp_ui"
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Google-Anmeldung läuft bald ab" in w.value for w in app.warning)
+    assert any("Token läuft bald ab" in md.value for md in app.markdown)
     ui_app._get_shared_repository.clear()

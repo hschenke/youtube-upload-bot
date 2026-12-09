@@ -32,6 +32,11 @@ from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
 from src.notifications.email_channel import EmailNotificationChannel
 from src.security.google_oauth import GoogleWebOAuthFlow
+from src.security.token_expiry import (
+    evaluate_token_expiry,
+    format_expiry_timestamp_local,
+    format_remaining_duration_de,
+)
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
 from src.ui.state import (
@@ -74,11 +79,33 @@ def _render_google_accounts_section(
                 is_current = acc.account_id == current_account.account_id
                 badge = "🟢 Aktiv" if is_current else "⚪ Bereit"
                 channel = acc.youtube_channel_title or "YouTube-Kanal nicht erkannt"
+                expiry_line = ""
+                expiry_status = evaluate_token_expiry(acc)
+                if expiry_status.expires_at_utc is not None:
+                    expires_str = format_expiry_timestamp_local(
+                        expiry_status.expires_at_utc,
+                        settings.schedule_timezone,
+                    )
+                    remaining_str = format_remaining_duration_de(
+                        expiry_status.remaining_seconds or 0
+                    )
+                    if expiry_status.is_expired:
+                        expiry_line = f"  \n🔴 Token abgelaufen (am {expires_str})"
+                    elif expiry_status.is_expiring_soon:
+                        expiry_line = (
+                            f"  \n🟡 Token läuft bald ab (bis {expires_str} • {remaining_str})"
+                        )
+                    else:
+                        expiry_line = (
+                            f"  \n🟢 Token gültig bis {expires_str} ({remaining_str})"
+                        )
                 col_info, col_activate, col_remove = st.columns(
                     [3.2, 1.2, 1.0],
                     vertical_alignment="center",
                 )
-                col_info.markdown(f"**{badge}** • **{acc.email}**  \n📺 {channel}")
+                col_info.markdown(
+                    f"**{badge}** • **{acc.email}**  \n📺 {channel}{expiry_line}"
+                )
                 if not is_current and col_activate.button(
                     "Umschalten",
                     key=f"activate_{acc.account_id}",
@@ -131,7 +158,7 @@ def _render_google_accounts_section(
                 next_view="settings",
             )
             st.link_button(
-                "🔗 Weiteres Google-Konto verbinden",
+                "🔗 Google-Konto verbinden / erneuern",
                 auth_url,
                 type="primary",
                 width="stretch",
