@@ -57,6 +57,7 @@ _ACCOUNT_SCOPED_SETTINGS = frozenset(
         "use_ai_brain",
         "gemini_model",
         "email_to",
+        "email_from",
         "notify_on_upload",
         "notify_on_error",
         "notify_on_empty_queue",

@@ -691,3 +691,83 @@ def test_token_expiry_banner_and_settings_status_apptest(
     assert any("Google-Anmeldung läuft bald ab" in w.value for w in app.warning)
     assert any("Token läuft bald ab" in md.value for md in app.markdown)
     ui_app._get_shared_repository.clear()
+
+
+def test_settings_view_per_account_resend_keys_isolated_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "ui_resend_multi.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+    monkeypatch.setenv("RESEND_API_KEY", "re_global_default")
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc_a = GoogleAccountRecord(
+            account_id="acc_res_a",
+            email="alpha@example.com",
+            display_name="Alpha",
+            youtube_channel_title="Kanal Alpha",
+            encrypted_refresh_token="enc_a",
+        )
+        acc_b = GoogleAccountRecord(
+            account_id="acc_res_b",
+            email="beta@example.com",
+            display_name="Beta",
+            youtube_channel_title="Kanal Beta",
+            encrypted_refresh_token="enc_b",
+        )
+        repo.upsert_google_account(acc_a, set_active=True)
+        repo.upsert_google_account(acc_b, set_active=False)
+    finally:
+        repo.close()
+
+    def _run_settings() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_settings)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_res_a"
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Globaler Standard-Key" in c.value for c in app.caption)
+
+    # Eigenen Key für Konto A speichern
+    key_input_a = next(ti for ti in app.text_input if "alpha@example.com" in ti.label)
+    key_input_a.set_value("re_alpha_own_key")
+    save_btn = next(b for b in app.button if b.label == "💾 Speichern")
+    save_btn.click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Eigener Resend API-Key für dieses Konto gespeichert" in c.value for c in app.caption)
+
+    # Auf Konto B umschalten -> zeigt weiterhin Globaler Standard-Key, dann eigenen Key speichern
+    app.session_state["ytbot_logged_in_account_id"] = "acc_res_b"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Globaler Standard-Key" in c.value for c in app.caption)
+    key_input_b = next(ti for ti in app.text_input if "beta@example.com" in ti.label)
+    key_input_b.set_value("re_beta_own_key")
+    save_btn_b = next(b for b in app.button if b.label == "💾 Speichern")
+    save_btn_b.click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Eigener Resend API-Key für dieses Konto gespeichert" in c.value for c in app.caption)
+
+    # Verifikation direkt in DB: beide Konten behalten ihren eigenen Key getrennt
+    check_repo = create_repository(base)
+    try:
+        cfg_a = check_repo.load_runtime_settings(base, account_id="acc_res_a")
+        cfg_b = check_repo.load_runtime_settings(base, account_id="acc_res_b")
+        assert cfg_a.resend_api_key == "re_alpha_own_key"
+        assert cfg_b.resend_api_key == "re_beta_own_key"
+    finally:
+        check_repo.close()
+    ui_app._get_shared_repository.clear()

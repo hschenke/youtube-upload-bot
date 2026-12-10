@@ -481,10 +481,27 @@ def test_per_account_encrypted_resend_key_and_automatic_account_email(
         assert cfg_b_after.resend_api_key == "re_beta_specific_key"
         assert cfg_b_after.email_to == "beta@example.com"
 
+        # Beide Konten gleichzeitig mit eigenen Keys und eigenem email_from isoliert
+        repo.save_account_resend_api_key(
+            acc_a.account_id,
+            "re_alpha_specific_key",
+            base.oauth_encryption_key,
+        )
+        repo.save_runtime_settings({"email_from": "Alpha <alpha@example.com>"}, account_id=acc_a.account_id)
+        repo.save_runtime_settings({"email_from": "Beta <beta@example.com>"}, account_id=acc_b.account_id)
+        cfg_a_both = repo.load_runtime_settings(base, account_id=acc_a.account_id)
+        cfg_b_both = repo.load_runtime_settings(base, account_id=acc_b.account_id)
+        assert cfg_a_both.resend_api_key == "re_alpha_specific_key"
+        assert cfg_b_both.resend_api_key == "re_beta_specific_key"
+        assert cfg_a_both.email_from == "Alpha <alpha@example.com>"
+        assert cfg_b_both.email_from == "Beta <beta@example.com>"
+
         # Löschen stellt Fallback wieder her; Account-Löschung räumt Key ebenfalls auf
         repo.delete_account_resend_api_key(acc_b.account_id)
         assert repo.has_account_resend_api_key(acc_b.account_id) is False
+        assert repo.has_account_resend_api_key(acc_a.account_id) is True
         assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_global_fallback"
+        assert repo.load_runtime_settings(base, account_id=acc_a.account_id).resend_api_key == "re_alpha_specific_key"
 
         repo.save_account_resend_api_key(
             acc_b.account_id,
