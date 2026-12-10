@@ -1,4 +1,4 @@
-"""YT-Verwaltung: Reiner KI-Vergleich (AI-Brain vs. Gemini Direkt) mit persistenter Testdatei."""
+"""YT-Verwaltung: Reiner AI-Brain KI-Vergleich (Free vs. Paid) mit persistenter Testdatei."""
 
 from __future__ import annotations
 
@@ -31,21 +31,14 @@ from src.worker.test_mode import (
 
 _TEST_STATE_KEY = "ytbot_test_mode_state"
 _UPLOADER_NONCE_KEY = "ytbot_mgmt_uploader_nonce"
-_MODE_COMPARE = "⚖️ Beide vergleichen"
-_MODE_AI_BRAIN = "🧠 Nur AI-Brain (Neu)"
-_MODE_GEMINI_DIRECT = "✨ Nur Gemini Direkt (Alt)"
-_MODE_OPTIONS = (_MODE_COMPARE, _MODE_AI_BRAIN, _MODE_GEMINI_DIRECT)
+_MODE_COMPARE = "⚖️ Beide vergleichen (Free vs. Paid)"
+_MODE_FREE = "🆓 Nur Free ($0)"
+_MODE_PAID = "💎 Nur Paid (Hybrid)"
+_MODE_OPTIONS = (_MODE_COMPARE, _MODE_FREE, _MODE_PAID)
 
-_TIER_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("auto", "Policy (auto)"),
-    ("free", "Free"),
-    ("paid", "Paid"),
-)
-_EXPECTED_SECONDS_BY_ENGINE: dict[str, float] = {
-    "ai_brain:free": 18.0,
-    "ai_brain:paid": 28.0,
-    "ai_brain:auto": 24.0,
-    "gemini_direct": 22.0,
+_EXPECTED_SECONDS_BY_ENGINE: dict[TestAIEngine, float] = {
+    TestAIEngine.AI_BRAIN_FREE: 18.0,
+    TestAIEngine.AI_BRAIN_PAID: 28.0,
 }
 
 T = TypeVar("T")
@@ -57,10 +50,6 @@ def _format_cost_summary(res: TestAIResult) -> str:
     usd = float(res.estimated_cost_usd or 0.0)
     cents = usd * 100.0
     cents_str = f"{cents:.2f}".replace(".", ",")
-    if res.engine == TestAIEngine.GEMINI_DIRECT:
-        if usd > 0.0:
-            return f"~${usd:.4f} ({cents_str} ct, falls Paid-Key)"
-        return "k. A. (keine Token-Daten)"
     if usd > 0.0:
         return f"${usd:.4f} ({cents_str} ct)"
     return f"$0.0000 ({res.budget_label})" if res.budget_label else "$0.0000"
@@ -256,20 +245,18 @@ def render_test_mode_view(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
 ) -> None:
-    """Rendert die Seite `🛠️ YT-Verwaltung` mit reinem KI-Vergleich & persistenter Testdatei."""
+    """Rendert die Seite `🛠️ YT-Verwaltung` mit AI-Brain-Vergleich (Free vs. Paid)."""
     _ = repository
     channel_label = current_account.youtube_channel_title or current_account.email
     brain_ready = is_ai_brain_configured()
-    gemini_ready = settings.has_gemini_configured
 
     with st.container(border=True):
-        st.subheader("🛠️ YT-Verwaltung • 🧠 KI-Vergleich")
+        st.subheader("🛠️ YT-Verwaltung • 🧠 AI-Brain Vergleich")
         brain_badge = "Connected" if brain_ready else "Not configured"
-        gemini_badge = "Ready" if gemini_ready else "Not configured"
         st.caption(
             f"Kanal: **{channel_label}** • "
-            f"AI-Brain: `{brain_badge}` • Gemini Direct: `{gemini_badge}` • "
-            "Reiner KI-Vergleich ohne YouTube-Upload"
+            f"AI-Brain: `{brain_badge}` • "
+            "Direkter Vergleich Free ($0) vs. Paid (Hybrid) ohne YouTube-Upload"
         )
 
         saved_video = _render_saved_video_section(
@@ -279,10 +266,10 @@ def render_test_mode_view(
 
         mode_key = f"ytbot_mgmt_mode_{current_account.account_id}"
         if st.session_state.get(mode_key) not in _MODE_OPTIONS:
-            st.session_state[mode_key] = _MODE_COMPARE if gemini_ready else _MODE_AI_BRAIN
+            st.session_state[mode_key] = _MODE_COMPARE
 
         selected_mode = st.segmented_control(
-            "KI-Vergleichsmodus",
+            "AI-Brain Vergleichsmodus",
             options=list(_MODE_OPTIONS),
             selection_mode="single",
             required=True,
@@ -290,53 +277,11 @@ def render_test_mode_view(
             width="stretch",
         )
 
-        use_brain = selected_mode in {_MODE_COMPARE, _MODE_AI_BRAIN}
-        use_gemini = selected_mode in {_MODE_COMPARE, _MODE_GEMINI_DIRECT}
-
-        selected_tier = "auto"
-        gemini_model_override = settings.gemini_model
-
-        if use_brain and use_gemini:
-            c_tier, c_gem = st.columns(2)
-        elif use_brain:
-            c_tier = st.container()
-            c_gem = None
-        else:
-            c_tier = None
-            c_gem = st.container()
-
-        if c_tier is not None:
-            tier_vals = [val for val, _ in _TIER_OPTIONS]
-            tier_labels = dict(_TIER_OPTIONS)
-            selected_tier = str(
-                c_tier.selectbox(
-                    "AI-Brain Tier",
-                    options=tier_vals,
-                    index=0,
-                    format_func=lambda v: tier_labels.get(v, v),
-                    key=f"ytbot_mgmt_tier_{current_account.account_id}",
-                    help=(
-                        "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
-                        "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele hybride Video-Analyse "
-                        "inkl. Smart-Merge & Free-Fallback. "
-                        "Budget & Paid-Limit steuert das Bot-Dashboard unter '💰 Verbrauch'."
-                    ),
-                )
-            )
-
-        if c_gem is not None:
-            models = list(settings.allowed_models)
-            model_idx = models.index(settings.gemini_model) if settings.gemini_model in models else 0
-            gemini_model_override = str(
-                c_gem.selectbox(
-                    "Gemini Modell (Alt)",
-                    options=models,
-                    index=model_idx,
-                    key=f"ytbot_mgmt_gemini_model_{current_account.account_id}",
-                )
-            )
-
-        btn_label = "⚖️ KI-Vergleich starten" if selected_mode == _MODE_COMPARE else "🧪 KI-Analyse starten"
+        btn_label = (
+            "⚖️ Free vs. Paid vergleichen"
+            if selected_mode == _MODE_COMPARE
+            else "🧪 AI-Brain Analyse starten"
+        )
         run_clicked = st.button(
             btn_label,
             type="primary",
@@ -351,58 +296,48 @@ def render_test_mode_view(
             video, profile, is_short = build_context_from_saved_test_video(saved_video)
             results: dict[str, TestAIResult] = {}
             with status_area:
-                bar = st.progress(0.03, text="3% • Starte KI-Analyse...")
+                bar = st.progress(0.03, text="3% • Starte AI-Brain Analyse...")
                 if selected_mode == _MODE_COMPARE:
-                    brain_est = _EXPECTED_SECONDS_BY_ENGINE.get(
-                        f"ai_brain:{selected_tier}", 24.0
-                    )
-                    results[TestAIEngine.AI_BRAIN.value] = _run_engine_with_progress(
+                    results[TestAIEngine.AI_BRAIN_FREE.value] = _run_engine_with_progress(
                         bar,
                         fn=lambda cb: run_single_ai_test(
                             saved_video.video_path,
                             video,
                             profile,
-                            engine=TestAIEngine.AI_BRAIN,
+                            engine=TestAIEngine.AI_BRAIN_FREE,
                             settings=settings,
-                            ai_brain_tier=selected_tier,
                             on_action=cb,
                         ),
                         phase_start=0.05,
-                        phase_end=0.52,
-                        expected_seconds=brain_est,
-                        label="AI-Brain (Neu)",
+                        phase_end=0.45,
+                        expected_seconds=_EXPECTED_SECONDS_BY_ENGINE[TestAIEngine.AI_BRAIN_FREE],
+                        label="AI-Brain Free ($0)",
                     )
-                    results[TestAIEngine.GEMINI_DIRECT.value] = _run_engine_with_progress(
+                    results[TestAIEngine.AI_BRAIN_PAID.value] = _run_engine_with_progress(
                         bar,
                         fn=lambda cb: run_single_ai_test(
                             saved_video.video_path,
                             video,
                             profile,
-                            engine=TestAIEngine.GEMINI_DIRECT,
+                            engine=TestAIEngine.AI_BRAIN_PAID,
                             settings=settings,
-                            gemini_model_override=gemini_model_override,
                             on_action=cb,
                         ),
-                        phase_start=0.52,
+                        phase_start=0.45,
                         phase_end=0.98,
-                        expected_seconds=_EXPECTED_SECONDS_BY_ENGINE["gemini_direct"],
-                        label="Gemini Direkt (Alt)",
+                        expected_seconds=_EXPECTED_SECONDS_BY_ENGINE[TestAIEngine.AI_BRAIN_PAID],
+                        label="AI-Brain Paid (Hybrid)",
                     )
                 else:
                     target_engine = (
-                        TestAIEngine.AI_BRAIN
-                        if selected_mode == _MODE_AI_BRAIN
-                        else TestAIEngine.GEMINI_DIRECT
-                    )
-                    est = (
-                        _EXPECTED_SECONDS_BY_ENGINE.get(f"ai_brain:{selected_tier}", 24.0)
-                        if target_engine == TestAIEngine.AI_BRAIN
-                        else _EXPECTED_SECONDS_BY_ENGINE["gemini_direct"]
+                        TestAIEngine.AI_BRAIN_FREE
+                        if selected_mode == _MODE_FREE
+                        else TestAIEngine.AI_BRAIN_PAID
                     )
                     lbl = (
-                        "AI-Brain (Neu)"
-                        if target_engine == TestAIEngine.AI_BRAIN
-                        else "Gemini Direkt (Alt)"
+                        "AI-Brain Free ($0)"
+                        if target_engine == TestAIEngine.AI_BRAIN_FREE
+                        else "AI-Brain Paid (Hybrid)"
                     )
                     results[target_engine.value] = _run_engine_with_progress(
                         bar,
@@ -412,16 +347,14 @@ def render_test_mode_view(
                             profile,
                             engine=target_engine,
                             settings=settings,
-                            gemini_model_override=gemini_model_override,
-                            ai_brain_tier=selected_tier,
                             on_action=cb,
                         ),
                         phase_start=0.05,
                         phase_end=0.98,
-                        expected_seconds=est,
+                        expected_seconds=_EXPECTED_SECONDS_BY_ENGINE[target_engine],
                         label=lbl,
                     )
-                bar.progress(1.0, text="100% • KI-Analyse abgeschlossen!")
+                bar.progress(1.0, text="100% • AI-Brain Analyse abgeschlossen!")
 
             st.session_state[_TEST_STATE_KEY] = {
                 "account_id": current_account.account_id,

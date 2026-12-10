@@ -1,4 +1,4 @@
-"""Isolierter KI-Vergleich (AI-Brain vs. Gemini Direkt) mit persistenter Testdatei."""
+"""Isolierter KI-Vergleich im AI-Brain (Free vs. Paid) mit persistenter Testdatei."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from typing import BinaryIO
 
 from src.ai.metadata_generator import (
     AIBrainVideoMetadataGenerator,
-    GeminiVideoMetadataGenerator,
     MetadataUsageStats,
     VideoMetadataGenerator,
     is_ai_brain_configured,
@@ -37,22 +36,20 @@ _META_FILENAME = "meta.json"
 _TIER_DISPLAY: dict[str, str] = {
     "free": "Free",
     "paid": "Paid",
-    "direct": "Direkt",
     "auto": "Auto",
 }
 _BUDGET_DISPLAY: dict[str, str] = {
     "free": "Free ($0)",
     "hybrid": "⚡ Hybrid",
     "paid": "Paid",
-    "direct": "Direkt-Key",
 }
 
 
 class TestAIEngine(StrEnum):
-    """Auswählbare KI-Engine im isolierten Vergleich (ohne stillen Cross-Fallback)."""
+    """Auswählbarer AI-Brain-Modus im isolierten Vergleich (Free vs. Paid)."""
 
-    AI_BRAIN = "ai_brain"
-    GEMINI_DIRECT = "gemini_direct"
+    AI_BRAIN_FREE = "ai_brain_free"
+    AI_BRAIN_PAID = "ai_brain_paid"
 
 
 @dataclass(frozen=True)
@@ -322,123 +319,69 @@ def run_single_ai_test(
     profile: UploadProfile,
     *,
     engine: TestAIEngine,
-    settings: AppSettings,
-    gemini_model_override: str = "",
-    ai_brain_tier: str = "auto",
+    settings: AppSettings | None = None,
     on_action: Callable[[str], None] | None = None,
     ai_brain_generator: VideoMetadataGenerator | None = None,
-    gemini_generator: VideoMetadataGenerator | None = None,
 ) -> TestAIResult:
-    """Führt genau eine KI-Engine ohne Cross-Fallback aus und liefert volle Usage-Telemetrie."""
+    """Führt genau einen AI-Brain-Modus (Free oder Paid) aus und liefert volle Usage-Telemetrie."""
+    _ = settings
     started = time.monotonic()
-    if engine == TestAIEngine.AI_BRAIN:
-        label = "Neu: AI-Brain"
-        if ai_brain_generator is None and not is_ai_brain_configured():
-            return TestAIResult(
-                engine=engine,
-                engine_label=label,
-                model_used="",
-                duration_seconds=0.0,
-                error="AI_BRAIN_KEY ist nicht konfiguriert.",
-            )
-        generator: VideoMetadataGenerator = ai_brain_generator or AIBrainVideoMetadataGenerator(
-            tier=ai_brain_tier,
-            on_action=on_action,
-        )
-        try:
-            metadata = generator.generate(video_path, video, profile)
-            model_used = str(getattr(generator, "last_model_used", "") or "ai_brain (auto)")
-            usage = getattr(generator, "last_usage", None)
-            if isinstance(usage, MetadataUsageStats):
-                tier_lbl = _format_tier_label(usage.tier, ai_brain_tier)
-                budget_lbl = _format_budget_label(usage.budget_mode, "")
-                in_tok = usage.input_tokens
-                out_tok = usage.output_tokens
-                thought_tok = usage.thought_tokens
-                est_cost = usage.estimated_cost_usd
-                prompt_chars = usage.prompt_chars
-                models_used = usage.models_used
-                merge_strategy = usage.merge_strategy
-            else:
-                tier_lbl = _format_tier_label(ai_brain_tier, "auto")
-                budget_lbl = ""
-                in_tok = out_tok = thought_tok = prompt_chars = 0
-                est_cost = 0.0
-                models_used = ()
-                merge_strategy = ""
-            return TestAIResult(
-                engine=engine,
-                engine_label=label,
-                model_used=model_used,
-                duration_seconds=round(time.monotonic() - started, 2),
-                metadata=metadata,
-                tier_label=tier_lbl,
-                budget_label=budget_lbl,
-                input_tokens=in_tok,
-                output_tokens=out_tok,
-                thought_tokens=thought_tok,
-                estimated_cost_usd=est_cost,
-                prompt_chars=prompt_chars,
-                models_used=models_used,
-                merge_strategy=merge_strategy,
-            )
-        except Exception as exc:
-            logger.warning("KI-Vergleich AI-Brain fehlgeschlagen: %s", type(exc).__name__)
-            return TestAIResult(
-                engine=engine,
-                engine_label=label,
-                model_used="",
-                duration_seconds=round(time.monotonic() - started, 2),
-                error=f"{type(exc).__name__}: {str(exc)[:220]}",
-            )
+    is_free = engine == TestAIEngine.AI_BRAIN_FREE
+    target_tier = "free" if is_free else "paid"
+    label = "🆓 AI-Brain • Free ($0)" if is_free else "💎 AI-Brain • Paid (Hybrid)"
 
-    label = "Alt: Gemini Direkt"
-    eff_settings = settings
-    clean_override = gemini_model_override.strip()
-    if clean_override and clean_override in settings.allowed_models:
-        eff_settings = replace(settings, gemini_model=clean_override)
-
-    if gemini_generator is None and not eff_settings.has_gemini_configured:
+    if ai_brain_generator is None and not is_ai_brain_configured():
         return TestAIResult(
             engine=engine,
             engine_label=label,
             model_used="",
             duration_seconds=0.0,
-            error="GEMINI_API_KEY ist nicht konfiguriert.",
+            error="AI_BRAIN_KEY ist nicht konfiguriert.",
         )
 
+    generator: VideoMetadataGenerator = ai_brain_generator or AIBrainVideoMetadataGenerator(
+        tier=target_tier,
+        on_action=on_action,
+    )
     try:
-        if on_action is not None:
-            on_action(f"✨ Gemini Direkt via {eff_settings.gemini_model}...")
-        gen: VideoMetadataGenerator = gemini_generator or GeminiVideoMetadataGenerator(eff_settings)
-        metadata = gen.generate(video_path, video, profile)
-        model_used = str(getattr(gen, "last_model_used", "") or eff_settings.gemini_model)
-        usage = getattr(gen, "last_usage", None)
+        metadata = generator.generate(video_path, video, profile)
+        model_used = str(getattr(generator, "last_model_used", "") or f"ai_brain ({target_tier})")
+        usage = getattr(generator, "last_usage", None)
         if isinstance(usage, MetadataUsageStats):
+            tier_lbl = _format_tier_label(usage.tier, target_tier)
+            budget_lbl = _format_budget_label(usage.budget_mode, target_tier)
             in_tok = usage.input_tokens
             out_tok = usage.output_tokens
             thought_tok = usage.thought_tokens
             est_cost = usage.estimated_cost_usd
             prompt_chars = usage.prompt_chars
+            models_used = usage.models_used
+            merge_strategy = usage.merge_strategy
         else:
+            tier_lbl = _format_tier_label(target_tier, target_tier)
+            budget_lbl = _format_budget_label(target_tier, target_tier)
             in_tok = out_tok = thought_tok = prompt_chars = 0
             est_cost = 0.0
+            models_used = ()
+            merge_strategy = ""
         return TestAIResult(
             engine=engine,
             engine_label=label,
             model_used=model_used,
             duration_seconds=round(time.monotonic() - started, 2),
             metadata=metadata,
-            tier_label="Direkt",
-            budget_label="Direkt-Key",
+            tier_label=tier_lbl,
+            budget_label=budget_lbl,
             input_tokens=in_tok,
             output_tokens=out_tok,
             thought_tokens=thought_tok,
             estimated_cost_usd=est_cost,
             prompt_chars=prompt_chars,
+            models_used=models_used,
+            merge_strategy=merge_strategy,
         )
     except Exception as exc:
-        logger.warning("KI-Vergleich Gemini Direkt fehlgeschlagen: %s", type(exc).__name__)
+        logger.warning("KI-Vergleich AI-Brain (%s) fehlgeschlagen: %s", target_tier, type(exc).__name__)
         return TestAIResult(
             engine=engine,
             engine_label=label,

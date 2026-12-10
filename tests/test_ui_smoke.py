@@ -504,14 +504,11 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     assert any("AI-Brain" in s.value for s in app.subheader)
     assert any("Connected" in c.value and "Turso" in c.value for c in app.caption)
 
-    # Im Fallback-Modus ausgeklappt -> Gemini Modell hat '(Fallback)' im Label
-    assert any(sb.label == "Gemini Modell (Fallback)" for sb in app.selectbox)
+    # Nur noch AI-Brain (kein Gemini Direkt / kein Toggle mehr)
+    assert not any("Gemini Modell" in sb.label for sb in app.selectbox)
+    assert not any(cb.label == "AI-Brain verwenden" for cb in app.checkbox)
     assert any(sb.label == "LLM-Tier" for sb in app.selectbox)
     assert not any(sb.label == "Budget" for sb in app.selectbox)
-
-    use_brain_cb = next(cb for cb in app.checkbox if cb.label == "AI-Brain verwenden")
-    assert use_brain_cb.value is True
-    use_brain_cb.set_value(False)
 
     tier_sb = next(sb for sb in app.selectbox if sb.label == "LLM-Tier")
     tier_sb.set_value(BrainTier.FREE)
@@ -526,12 +523,15 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     assert saved_policies[0].search_tier == BrainTier.FREE
     assert saved_policies[0].maps_mode == "auto"
 
-    check_repo = create_repository(base)
-    try:
-        reloaded = check_repo.load_runtime_settings(base, account_id="acc_brain_ui")
-        assert reloaded.use_ai_brain is False
-    finally:
-        check_repo.close()
+    # YT-Verwaltung rendert den reinen AI-Brain Free vs. Paid Vergleich ohne Gemini Direkt
+    app_mgmt = AppTest.from_function(_run_settings)
+    app_mgmt.session_state["ytbot_logged_in_account_id"] = "acc_brain_ui"
+    app_mgmt.query_params["view"] = "manage"
+    app_mgmt.run(timeout=15)
+    assert not app_mgmt.exception
+    assert any("AI-Brain Vergleich" in s.value for s in app_mgmt.subheader)
+    assert not any("Gemini Direct" in c.value for c in app_mgmt.caption)
+    assert any("Free vs. Paid vergleichen" in b.label for b in app_mgmt.button)
     ui_app._get_shared_repository.clear()
 
 

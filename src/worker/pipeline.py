@@ -12,7 +12,6 @@ from pathlib import Path
 from src.ai.metadata_generator import (
     AIBrainVideoMetadataGenerator,
     FallbackVideoMetadataGenerator,
-    GeminiVideoMetadataGenerator,
     TemplateVideoMetadataGenerator,
     VideoMetadataGenerator,
     compose_final_metadata,
@@ -236,11 +235,10 @@ class UploadPipelineService:
 
     @staticmethod
     def _build_metadata_generator(settings: AppSettings) -> VideoMetadataGenerator:
+        _ = settings
         chain: list[tuple[str, VideoMetadataGenerator]] = []
-        if settings.use_ai_brain and is_ai_brain_configured():
+        if is_ai_brain_configured():
             chain.append(("AI-Brain", AIBrainVideoMetadataGenerator()))
-        if settings.has_gemini_configured:
-            chain.append(("Gemini Direkt", GeminiVideoMetadataGenerator(settings)))
         chain.append(("Template", TemplateVideoMetadataGenerator()))
         return FallbackVideoMetadataGenerator(chain)
 

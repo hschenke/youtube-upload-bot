@@ -178,8 +178,6 @@ def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
 
 
 def _render_ai_brain_section_body(
-    settings: AppSettings,
-    repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
     *,
     policy: Any,
@@ -191,40 +189,30 @@ def _render_ai_brain_section_body(
 
         if policy is not None:
             tier_badge = _TIER_LABELS.get(str(policy.llm_tier.value).lower(), str(policy.llm_tier.value))
-            active_badge = "Active" if settings.use_ai_brain else "Paused"
             safe_backend = html.escape(backend_name)
-            st.caption(
-                f"Status: `Connected` ({safe_backend}) • Mode: `{active_badge}` • "
-                f"Tier: `{tier_badge}`"
-            )
+            st.caption(f"Status: `Connected` ({safe_backend}) • Modus: `{tier_badge}`")
         else:
             st.warning(
-                "AI-Brain derzeit nicht erreichbar – automatischer Fallback auf Gemini Direkt aktiv"
+                "AI-Brain derzeit nicht erreichbar – bitte AI_BRAIN_KEY & Verbindung prüfen"
                 + (f" ({connect_error})." if connect_error else ".")
             )
+            return
 
         tier_options = [BrainTier.FREE, BrainTier.PAID]
         with st.form(f"ai_brain_policy_form_{current_account.account_id}"):
-            use_ai_brain = st.checkbox(
-                "AI-Brain verwenden",
-                value=settings.use_ai_brain,
-                help="Wenn deaktiviert, nutzt der Bot direkt die klassische Gemini-Anbindung.",
+            tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
+            selected_tier = st.selectbox(
+                "LLM-Tier",
+                options=tier_options,
+                index=tier_idx,
+                format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
+                help=(
+                    "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
+                    "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
+                    "Smart-Merge & automatischem Free-Fallback. "
+                    "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
+                ),
             )
-            selected_tier = policy.llm_tier if policy is not None else BrainTier.FREE
-            if policy is not None:
-                tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
-                selected_tier = st.selectbox(
-                    "LLM-Tier",
-                    options=tier_options,
-                    index=tier_idx,
-                    format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
-                    help=(
-                        "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
-                        "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
-                        "Smart-Merge & automatischem Free-Fallback. "
-                        "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
-                    ),
-                )
 
             brain_submitted = st.form_submit_button(
                 "💾 AI-Brain speichern",
@@ -234,27 +222,22 @@ def _render_ai_brain_section_body(
 
         brain_status = st.container()
         if brain_submitted:
-            repository.save_runtime_settings(
-                {"use_ai_brain": "true" if use_ai_brain else "false"},
-                account_id=current_account.account_id,
-            )
-            if policy is not None:
-                try:
-                    with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
-                        brain.set_app_policy(
-                            AppBrainPolicy(
-                                llm_tier=selected_tier,
-                                search_tier=policy.search_tier,
-                                maps_mode=policy.maps_mode,
-                            )
+            try:
+                with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+                    brain.set_app_policy(
+                        AppBrainPolicy(
+                            llm_tier=selected_tier,
+                            search_tier=policy.search_tier,
+                            maps_mode=policy.maps_mode,
                         )
-                except (BrainError, Exception) as exc:
-                    invalidate_ai_brain_policy_cache()
-                    invalidate_app_cache()
-                    brain_status.error(
-                        f"Toggle gespeichert, aber AI-Brain-Policy fehlgeschlagen ({type(exc).__name__})."
                     )
-                    return
+            except (BrainError, Exception) as exc:
+                invalidate_ai_brain_policy_cache()
+                invalidate_app_cache()
+                brain_status.error(
+                    f"AI-Brain-Policy konnte nicht gespeichert werden ({type(exc).__name__})."
+                )
+                return
 
             invalidate_ai_brain_policy_cache()
             invalidate_app_cache()
@@ -270,7 +253,6 @@ def _render_runtime_settings_section(
     channel_title = current_account.youtube_channel_title or current_account.email
     has_own_resend_key = get_cached_has_resend_key(repository, current_account.account_id)
     has_global_resend_key = bool(settings.resend_api_key) and not has_own_resend_key
-    ai_brain_active = is_ai_brain_configured() and settings.use_ai_brain
     resend_input_key = f"ytbot_resend_key_input_{current_account.account_id}"
 
     with st.container(border=True):
@@ -289,9 +271,6 @@ def _render_runtime_settings_section(
         norm_hour = normalize_full_hour_time(settings.daily_upload_time)
         hour_idx = hour_options.index(norm_hour) if norm_hour in hour_options else 0
 
-        models = list(settings.allowed_models)
-        model_idx = models.index(settings.gemini_model) if settings.gemini_model in models else 0
-
         with st.form(f"runtime_settings_form_{current_account.account_id}"):
             auto_upload_enabled = st.checkbox(
                 "Automatischer täglicher Upload",
@@ -304,19 +283,10 @@ def _render_runtime_settings_section(
                 index=hour_idx,
             )
             schedule_timezone = s2.selectbox("Zeitzone", options=tz_options, index=tz_idx)
-
-            if ai_brain_active:
-                staging_name = st.text_input(
-                    "Drive Staging-Ordner",
-                    value=settings.drive_staging_folder_name,
-                )
-            else:
-                c1, c2 = st.columns(2)
-                gemini_model = c1.selectbox("Gemini Modell", options=models, index=model_idx)
-                staging_name = c2.text_input(
-                    "Drive Staging-Ordner",
-                    value=settings.drive_staging_folder_name,
-                )
+            staging_name = st.text_input(
+                "Drive Staging-Ordner",
+                value=settings.drive_staging_folder_name,
+            )
 
             st.divider()
             st.markdown("**📧 E-Mail (Resend)**")
@@ -359,12 +329,6 @@ def _render_runtime_settings_section(
             notify_empty = cb3.checkbox("Mail bei leerer Queue", value=settings.notify_on_empty_queue)
 
             with st.expander("Erweitert"):
-                if ai_brain_active:
-                    gemini_model = st.selectbox(
-                        "Gemini Modell (Fallback)",
-                        options=models,
-                        index=model_idx,
-                    )
                 e1, e2 = st.columns(2)
                 email_from = e1.text_input("Absender", value=settings.email_from)
                 streamlit_url = e2.text_input("App-URL", value=settings.streamlit_app_url)
@@ -408,7 +372,6 @@ def _render_runtime_settings_section(
                     "auto_upload_enabled": "true" if auto_upload_enabled else "false",
                     "daily_upload_time": str(daily_time_str),
                     "schedule_timezone": schedule_timezone,
-                    "gemini_model": gemini_model,
                     "drive_staging_folder_name": staging_name.strip() or "youtube-upload-bot-staging",
                     "email_provider": "resend",
                     "email_from": email_from.strip() or "YouTube Upload Bot <onboarding@resend.dev>",
@@ -470,8 +433,6 @@ def render_settings_view(
         policy, backend_name, connect_error, policy_hit = peek_cached_ai_brain_policy()
         if policy_hit:
             _render_ai_brain_section_body(
-                settings,
-                repository,
                 current_account,
                 policy=policy,
                 backend_name=backend_name,
@@ -490,8 +451,6 @@ def render_settings_view(
         store_cached_ai_brain_policy(policy, backend_name, connect_error)
         with ai_brain_slot.container():
             _render_ai_brain_section_body(
-                settings,
-                repository,
                 current_account,
                 policy=policy,
                 backend_name=backend_name,
