@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+from dataclasses import replace
 from typing import Any
 
 import streamlit as st
@@ -53,6 +54,8 @@ _LOGGED_IN_ACCOUNT_KEY = "ytbot_logged_in_account_id"
 _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
 
 _TIER_LABELS: dict[str, str] = {
+    "free": "Free",
+    "paid": "Paid",
     "fast": "Fast",
     "standard": "Standard",
     "deep": "Deep",
@@ -203,24 +206,23 @@ def _render_ai_brain_section_body(
                 + (f" ({connect_error})." if connect_error else ".")
             )
 
-        tier_options = [BrainTier.FAST, BrainTier.STANDARD, BrainTier.DEEP]
+        tier_options = list(BrainTier)
         with st.form(f"ai_brain_policy_form_{current_account.account_id}"):
             use_ai_brain = st.checkbox(
                 "AI-Brain verwenden",
                 value=settings.use_ai_brain,
                 help="Wenn deaktiviert, nutzt der Bot direkt die klassische Gemini-Anbindung.",
             )
-            selected_tier = policy.llm_tier if policy is not None else BrainTier.STANDARD
+            selected_tier = policy.llm_tier if policy is not None else tier_options[0]
             if policy is not None:
-                tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 1
+                tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
                 selected_tier = st.selectbox(
                     "LLM-Tier",
                     options=tier_options,
                     index=tier_idx,
                     format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
                     help=(
-                        "Fast: schneller Single-Call (Free → automatischer Paid-Fallback). "
-                        "Standard & Deep: parallele hybride Dual-Analyse. "
+                        "Free: kostenlose Modelle ($0). Paid: hybride Premium-Analyse. "
                         "Paid-Nutzung & Budgetlimit werden zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
                     ),
                 )
@@ -341,7 +343,8 @@ def _render_runtime_settings_section(
                 resend_placeholder = "re_..."
 
             st.caption(resend_status_caption)
-            resend_key_input = st.text_input(
+            c_key, c_test = st.columns([3.0, 1.2], vertical_alignment="bottom")
+            resend_key_input = c_key.text_input(
                 f"Resend API-Key ({current_account.email})",
                 value="",
                 type="password",
@@ -349,6 +352,7 @@ def _render_runtime_settings_section(
                 autocomplete="new-password",
                 placeholder=resend_placeholder,
             )
+            test_mail_clicked = c_test.form_submit_button("📧 Test-E-Mail", width="stretch")
 
             cb1, cb2, cb3 = st.columns(3)
             notify_upload = cb1.checkbox("Mail bei Upload", value=settings.notify_on_upload)
@@ -372,43 +376,14 @@ def _render_runtime_settings_section(
                 width="stretch",
             )
 
-        if has_own_resend_key:
-            col_test, col_clear_key = st.columns(2)
-            test_mail_clicked = col_test.button(
-                "📧 Test-E-Mail senden",
-                key=f"ytbot_test_mail_btn_{current_account.account_id}",
-                width="stretch",
-            )
-            clear_key_clicked = col_clear_key.button(
-                "🗑️ Eigenen Resend-Key entfernen",
-                key=f"ytbot_clear_resend_key_btn_{current_account.account_id}",
-                width="stretch",
-            )
-        else:
-            test_mail_clicked = st.button(
-                "📧 Test-E-Mail senden",
-                key=f"ytbot_test_mail_btn_{current_account.account_id}",
-                width="stretch",
-            )
-            clear_key_clicked = False
-
         mail_status = st.container()
-        if clear_key_clicked:
-            repository.delete_account_resend_api_key(current_account.account_id)
-            st.session_state.pop(resend_input_key, None)
-            invalidate_app_cache()
-            st.session_state[_SETTINGS_FLASH_KEY] = (
-                "success",
-                f"Eigener Resend API-Key für {current_account.email} entfernt.",
-            )
-            st.rerun()
-
         if test_mail_clicked:
-            if not settings.has_email_configured:
-                mail_status.error(
-                    f"Kein gespeicherter Resend API-Key für {current_account.email} hinterlegt. "
-                    "Bitte oben eintragen und zuerst auf '💾 Speichern' klicken."
-                )
+            clean_new_key = resend_key_input.strip()
+            test_settings = (
+                replace(settings, resend_api_key=clean_new_key) if clean_new_key else settings
+            )
+            if not test_settings.has_email_configured:
+                mail_status.error("Kein Resend API-Key hinterlegt.")
             else:
                 with mail_status, st.spinner("Sende Test-E-Mail..."):
                     remaining_in_queue = len(
@@ -418,7 +393,7 @@ def _render_runtime_settings_section(
                             account_id=current_account.account_id,
                         )
                     )
-                    ok, msg = EmailNotificationChannel(settings).send_test_email(
+                    ok, msg = EmailNotificationChannel(test_settings).send_test_email(
                         channel_label=current_account.youtube_channel_title or "",
                         remaining_in_queue=remaining_in_queue,
                     )

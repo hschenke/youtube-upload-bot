@@ -459,6 +459,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
 ) -> None:
     from ai_brain import BrainTier, BrainVideoResult
 
+    active_tier = list(BrainTier)[-1]
     video_file = tmp_path / "detailed_short.mp4"
     video_file.write_bytes(b"fake-short-mp4")
 
@@ -470,7 +471,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier=BrainTier.STANDARD)
+            return SimpleNamespace(llm_tier=active_tier)
 
         def analyze_video_structured_with_details(
             self,
@@ -490,7 +491,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
                 model_used="gemini-3.8-flash + gemini-4-hydrogen",
                 models_used=["gemini-3.8-flash", "gemini-4-hydrogen"],
                 merge_strategy="dual_json_merge",
-                tier=BrainTier.STANDARD,
+                tier=active_tier,
                 budget_mode="hybrid",
                 thinking_level="low",
                 input_tokens=3100,
@@ -522,7 +523,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
     meta = gen.generate(video_file, video, profile)
     assert meta.title == "Galveston Ferry Crossing"
     assert gen.last_model_used == "gemini-3.8-flash + gemini-4-hydrogen"
-    assert gen.last_usage.tier == "standard"
+    assert gen.last_usage.tier == active_tier.value
     assert gen.last_usage.budget_mode == "hybrid"
     assert gen.last_usage.models_used == ("gemini-3.8-flash", "gemini-4-hydrogen")
     assert gen.last_usage.merge_strategy == "dual_json_merge"
