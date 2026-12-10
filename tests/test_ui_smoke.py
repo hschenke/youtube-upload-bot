@@ -501,7 +501,8 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     app.query_params["view"] = "settings"
     app.run(timeout=15)
     assert not app.exception
-    assert any("AI-Brain" in s.value for s in app.subheader)
+    assert any(s.value == "Einstellungen" for s in app.subheader)
+    assert not any("AI-Brain" in s.value for s in app.subheader)
     assert any("Connected" in c.value and "Turso" in c.value for c in app.caption)
 
     # Nur noch AI-Brain (kein Gemini Direkt / kein Toggle mehr)
@@ -513,8 +514,8 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     tier_sb = next(sb for sb in app.selectbox if sb.label == "LLM-Tier")
     tier_sb.set_value(BrainTier.FREE)
 
-    save_brain_btn = next(b for b in app.button if "AI-Brain speichern" in b.label)
-    save_brain_btn.click()
+    save_btn = next(b for b in app.button if b.label == "💾 Speichern")
+    save_btn.click()
     app.run(timeout=15)
     assert not app.exception
 
@@ -737,31 +738,34 @@ def test_settings_view_per_account_resend_keys_isolated_apptest(
     app.query_params["view"] = "settings"
     app.run(timeout=15)
     assert not app.exception
-    assert any("Globaler Standard-Key" in c.value for c in app.caption)
+    assert any(s.value == "Einstellungen" for s in app.subheader)
 
     # Eigenen Key für Konto A speichern
-    key_input_a = next(ti for ti in app.text_input if "alpha@example.com" in ti.label)
+    key_input_a = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    assert "Standard-Key aktiv" in (key_input_a.placeholder or "")
     key_input_a.set_value("re_alpha_own_key")
     save_btn = next(b for b in app.button if b.label == "💾 Speichern")
     save_btn.click()
     app.run(timeout=15)
     assert not app.exception
-    assert any("Eigener Resend API-Key für dieses Konto gespeichert" in c.value for c in app.caption)
+    key_input_a_after = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    assert "Gespeichert" in (key_input_a_after.placeholder or "")
     assert any(b.label == "📧 Test-E-Mail" for b in app.button)
     assert not any("entfernen" in b.label.lower() for b in app.button)
 
-    # Auf Konto B umschalten -> zeigt weiterhin Globaler Standard-Key, dann eigenen Key speichern
+    # Auf Konto B umschalten -> zeigt weiterhin Standard-Key, dann eigenen Key speichern
     app.session_state["ytbot_logged_in_account_id"] = "acc_res_b"
     app.run(timeout=15)
     assert not app.exception
-    assert any("Globaler Standard-Key" in c.value for c in app.caption)
-    key_input_b = next(ti for ti in app.text_input if "beta@example.com" in ti.label)
+    key_input_b = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    assert "Standard-Key aktiv" in (key_input_b.placeholder or "")
     key_input_b.set_value("re_beta_own_key")
     save_btn_b = next(b for b in app.button if b.label == "💾 Speichern")
     save_btn_b.click()
     app.run(timeout=15)
     assert not app.exception
-    assert any("Eigener Resend API-Key für dieses Konto gespeichert" in c.value for c in app.caption)
+    key_input_b_after = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    assert "Gespeichert" in (key_input_b_after.placeholder or "")
 
     # Verifikation direkt in DB: beide Konten behalten ihren eigenen Key getrennt
     check_repo = create_repository(base)

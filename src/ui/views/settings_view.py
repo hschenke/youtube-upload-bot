@@ -177,86 +177,22 @@ def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
         return None, "", type(exc).__name__
 
 
-def _render_ai_brain_section_body(
-    current_account: GoogleAccountRecord,
-    *,
-    policy: Any,
-    backend_name: str,
-    connect_error: str,
-) -> None:
-    with st.container(border=True):
-        st.subheader("🧠 AI-Brain")
-
-        if policy is not None:
-            tier_badge = _TIER_LABELS.get(str(policy.llm_tier.value).lower(), str(policy.llm_tier.value))
-            safe_backend = html.escape(backend_name)
-            st.caption(f"Status: `Connected` ({safe_backend}) • Modus: `{tier_badge}`")
-        else:
-            st.warning(
-                "AI-Brain derzeit nicht erreichbar – bitte AI_BRAIN_KEY & Verbindung prüfen"
-                + (f" ({connect_error})." if connect_error else ".")
-            )
-            return
-
-        tier_options = [BrainTier.FREE, BrainTier.PAID]
-        with st.form(f"ai_brain_policy_form_{current_account.account_id}"):
-            tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
-            selected_tier = st.selectbox(
-                "LLM-Tier",
-                options=tier_options,
-                index=tier_idx,
-                format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
-                help=(
-                    "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
-                    "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
-                    "Smart-Merge & automatischem Free-Fallback. "
-                    "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
-                ),
-            )
-
-            brain_submitted = st.form_submit_button(
-                "💾 AI-Brain speichern",
-                type="primary",
-                width="stretch",
-            )
-
-        brain_status = st.container()
-        if brain_submitted:
-            try:
-                with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
-                    brain.set_app_policy(
-                        AppBrainPolicy(
-                            llm_tier=selected_tier,
-                            search_tier=policy.search_tier,
-                            maps_mode=policy.maps_mode,
-                        )
-                    )
-            except (BrainError, Exception) as exc:
-                invalidate_ai_brain_policy_cache()
-                invalidate_app_cache()
-                brain_status.error(
-                    f"AI-Brain-Policy konnte nicht gespeichert werden ({type(exc).__name__})."
-                )
-                return
-
-            invalidate_ai_brain_policy_cache()
-            invalidate_app_cache()
-            st.session_state[_SETTINGS_FLASH_KEY] = ("success", "AI-Brain-Einstellungen gespeichert.")
-            st.rerun()
-
-
 def _render_runtime_settings_section(
     settings: AppSettings,
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
+    *,
+    ai_brain_available: bool = False,
+    policy: Any = None,
+    backend_name: str = "",
+    connect_error: str = "",
 ) -> None:
-    channel_title = current_account.youtube_channel_title or current_account.email
     has_own_resend_key = get_cached_has_resend_key(repository, current_account.account_id)
     has_global_resend_key = bool(settings.resend_api_key) and not has_own_resend_key
     resend_input_key = f"ytbot_resend_key_input_{current_account.account_id}"
 
     with st.container(border=True):
-        st.subheader(f"Einstellungen ({channel_title})")
+        st.subheader("Einstellungen")
 
         tz_options = list(SUPPORTED_SCHEDULE_TIMEZONES)
         if settings.schedule_timezone and settings.schedule_timezone not in tz_options:
@@ -271,6 +207,7 @@ def _render_runtime_settings_section(
         norm_hour = normalize_full_hour_time(settings.daily_upload_time)
         hour_idx = hour_options.index(norm_hour) if norm_hour in hour_options else 0
 
+        selected_tier: Any = None
         with st.form(f"runtime_settings_form_{current_account.account_id}"):
             auto_upload_enabled = st.checkbox(
                 "Automatischer täglicher Upload",
@@ -288,33 +225,46 @@ def _render_runtime_settings_section(
                 value=settings.drive_staging_folder_name,
             )
 
+            if ai_brain_available:
+                st.divider()
+                st.markdown("**🧠 AI-Brain**")
+                if policy is not None:
+                    safe_backend = html.escape(backend_name)
+                    st.caption(f"Status: `Connected` ({safe_backend})")
+                    tier_options = [BrainTier.FREE, BrainTier.PAID]
+                    tier_idx = (
+                        tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
+                    )
+                    selected_tier = st.selectbox(
+                        "LLM-Tier",
+                        options=tier_options,
+                        index=tier_idx,
+                        format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
+                        help=(
+                            "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
+                            "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
+                            "Smart-Merge & automatischem Free-Fallback. "
+                            "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
+                        ),
+                    )
+                else:
+                    st.warning(
+                        "AI-Brain derzeit nicht erreichbar – bitte AI_BRAIN_KEY & Verbindung prüfen"
+                        + (f" ({connect_error})." if connect_error else ".")
+                    )
+
             st.divider()
             st.markdown("**📧 E-Mail (Resend)**")
             if has_own_resend_key:
-                resend_status_caption = (
-                    f"Empfänger: `{current_account.email}` • "
-                    "✅ Eigener Resend API-Key für dieses Konto gespeichert"
-                )
-                resend_placeholder = "Eigener Konto-Key gespeichert — neu eingeben zum Ändern"
+                resend_placeholder = "Gespeichert — neu eingeben zum Ändern"
             elif has_global_resend_key:
-                resend_status_caption = (
-                    f"Empfänger: `{current_account.email}` • "
-                    "ℹ️ Globaler Standard-Key (Secrets/Env) aktiv – eigenen Key eintragen zum Überschreiben"
-                )
-                resend_placeholder = (
-                    "Globaler Standard-Key aktiv — eigenen Key eingeben zum Überschreiben"
-                )
+                resend_placeholder = "Standard-Key aktiv — eigenen Key eingeben zum Überschreiben"
             else:
-                resend_status_caption = (
-                    f"Empfänger: `{current_account.email}` • "
-                    "⚠️ Kein Resend API-Key hinterlegt"
-                )
                 resend_placeholder = "re_..."
 
-            st.caption(resend_status_caption)
             c_key, c_test = st.columns([3.0, 1.2], vertical_alignment="bottom")
             resend_key_input = c_key.text_input(
-                f"Resend API-Key ({current_account.email})",
+                "Resend API-Key",
                 value="",
                 type="password",
                 key=resend_input_key,
@@ -396,14 +346,33 @@ def _render_runtime_settings_section(
                     settings.oauth_encryption_key,
                 )
                 st.session_state.pop(resend_input_key, None)
-                flash_msg = (
-                    f"Einstellungen & eigener Resend API-Key für {current_account.email} gespeichert."
-                )
-            else:
-                flash_msg = "Einstellungen gespeichert."
+
+            if (
+                ai_brain_available
+                and policy is not None
+                and selected_tier is not None
+                and selected_tier != policy.llm_tier
+            ):
+                try:
+                    with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+                        brain.set_app_policy(
+                            AppBrainPolicy(
+                                llm_tier=selected_tier,
+                                search_tier=policy.search_tier,
+                                maps_mode=policy.maps_mode,
+                            )
+                        )
+                except (BrainError, Exception) as exc:
+                    invalidate_ai_brain_policy_cache()
+                    invalidate_app_cache()
+                    mail_status.error(
+                        f"AI-Brain-Policy konnte nicht gespeichert werden ({type(exc).__name__})."
+                    )
+                    return
+                invalidate_ai_brain_policy_cache()
 
             invalidate_app_cache()
-            st.session_state[_SETTINGS_FLASH_KEY] = ("success", flash_msg)
+            st.session_state[_SETTINGS_FLASH_KEY] = ("success", "Einstellungen gespeichert.")
             st.rerun()
 
 
@@ -428,31 +397,21 @@ def render_settings_view(
         and BrainTier is not None
         and AppBrainPolicy is not None
     )
-    ai_brain_slot: Any = None
+    policy: Any = None
+    backend_name = ""
+    connect_error = ""
     if ai_brain_available:
         policy, backend_name, connect_error, policy_hit = peek_cached_ai_brain_policy()
-        if policy_hit:
-            _render_ai_brain_section_body(
-                current_account,
-                policy=policy,
-                backend_name=backend_name,
-                connect_error=connect_error,
-            )
-        else:
-            ai_brain_slot = st.empty()
-            with ai_brain_slot.container(border=True):
-                st.subheader("🧠 AI-Brain")
-                st.caption("Lade AI-Brain-Status...")
+        if not policy_hit:
+            policy, backend_name, connect_error = _fetch_ai_brain_policy()
+            store_cached_ai_brain_policy(policy, backend_name, connect_error)
 
-    _render_runtime_settings_section(settings, repository, current_account)
-
-    if ai_brain_slot is not None:
-        policy, backend_name, connect_error = _fetch_ai_brain_policy()
-        store_cached_ai_brain_policy(policy, backend_name, connect_error)
-        with ai_brain_slot.container():
-            _render_ai_brain_section_body(
-                current_account,
-                policy=policy,
-                backend_name=backend_name,
-                connect_error=connect_error,
-            )
+    _render_runtime_settings_section(
+        settings,
+        repository,
+        current_account,
+        ai_brain_available=ai_brain_available,
+        policy=policy,
+        backend_name=backend_name,
+        connect_error=connect_error,
+    )
