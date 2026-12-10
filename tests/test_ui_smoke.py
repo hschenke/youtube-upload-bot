@@ -462,12 +462,9 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     finally:
         repo.close()
 
-    tiers = list(BrainTier)
-    initial_tier = tiers[0]
-    target_tier = tiers[-1]
     stored_policy = AppBrainPolicy(
-        llm_tier=initial_tier,
-        search_tier=initial_tier,
+        llm_tier=BrainTier.PAID,
+        search_tier=BrainTier.FREE,
         maps_mode="auto",
     )
     saved_policies: list[AppBrainPolicy] = []
@@ -517,7 +514,7 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     use_brain_cb.set_value(False)
 
     tier_sb = next(sb for sb in app.selectbox if sb.label == "LLM-Tier")
-    tier_sb.set_value(target_tier)
+    tier_sb.set_value(BrainTier.FREE)
 
     save_brain_btn = next(b for b in app.button if "AI-Brain speichern" in b.label)
     save_brain_btn.click()
@@ -525,8 +522,8 @@ def test_settings_view_ai_brain_policy_and_toggle_apptest(
     assert not app.exception
 
     assert len(saved_policies) == 1
-    assert saved_policies[0].llm_tier == target_tier
-    assert saved_policies[0].search_tier == initial_tier
+    assert saved_policies[0].llm_tier == BrainTier.FREE
+    assert saved_policies[0].search_tier == BrainTier.FREE
     assert saved_policies[0].maps_mode == "auto"
 
     check_repo = create_repository(base)

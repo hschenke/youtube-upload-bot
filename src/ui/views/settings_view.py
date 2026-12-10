@@ -56,9 +56,6 @@ _WEB_SESSION_ID_KEY = "ytbot_web_session_id"
 _TIER_LABELS: dict[str, str] = {
     "free": "Free",
     "paid": "Paid",
-    "fast": "Fast",
-    "standard": "Standard",
-    "deep": "Deep",
 }
 
 
@@ -206,14 +203,14 @@ def _render_ai_brain_section_body(
                 + (f" ({connect_error})." if connect_error else ".")
             )
 
-        tier_options = list(BrainTier)
+        tier_options = [BrainTier.FREE, BrainTier.PAID]
         with st.form(f"ai_brain_policy_form_{current_account.account_id}"):
             use_ai_brain = st.checkbox(
                 "AI-Brain verwenden",
                 value=settings.use_ai_brain,
                 help="Wenn deaktiviert, nutzt der Bot direkt die klassische Gemini-Anbindung.",
             )
-            selected_tier = policy.llm_tier if policy is not None else tier_options[0]
+            selected_tier = policy.llm_tier if policy is not None else BrainTier.FREE
             if policy is not None:
                 tier_idx = tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
                 selected_tier = st.selectbox(
@@ -222,8 +219,10 @@ def _render_ai_brain_section_body(
                     index=tier_idx,
                     format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
                     help=(
-                        "Free: kostenlose Modelle ($0). Paid: hybride Premium-Analyse. "
-                        "Paid-Nutzung & Budgetlimit werden zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
+                        "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
+                        "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
+                        "Smart-Merge & automatischem Free-Fallback. "
+                        "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
                     ),
                 )
 

@@ -364,14 +364,14 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier="standard")
+            return SimpleNamespace(llm_tier="paid")
 
         def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
             return [
                 SimpleNamespace(
                     action="analyze_video_structured",
                     status="Success",
-                    tier="standard",
+                    tier="paid",
                     budget_mode="paid",
                     input_tokens=4200,
                     output_tokens=510,
@@ -386,7 +386,7 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
             schema_cls: type[GeneratedVideoMetadata],
             *,
             mime_type: str = "video/mp4",
-            tier: str = "fast",
+            tier: str = "free",
             system_instruction: str = "",
         ) -> tuple[GeneratedVideoMetadata, str]:
             analyze_calls.append(
@@ -441,7 +441,7 @@ def test_ai_brain_video_metadata_generator_calls_analyze_video_structured(
     assert "Sylt" in str(analyze_calls[0]["prompt"])
     assert "YouTube metadata expert" in str(analyze_calls[0]["system_instruction"])
     assert gen.last_model_used == "gemini-3.8-flash"
-    assert gen.last_usage.tier == "standard"
+    assert gen.last_usage.tier == "paid"
     assert gen.last_usage.budget_mode == "paid"
     assert gen.last_usage.input_tokens == 4200
     assert gen.last_usage.output_tokens == 510
@@ -459,7 +459,6 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
 ) -> None:
     from ai_brain import BrainTier, BrainVideoResult
 
-    active_tier = list(BrainTier)[-1]
     video_file = tmp_path / "detailed_short.mp4"
     video_file.write_bytes(b"fake-short-mp4")
 
@@ -471,7 +470,7 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier=active_tier)
+            return SimpleNamespace(llm_tier=BrainTier.PAID)
 
         def analyze_video_structured_with_details(
             self,
@@ -488,10 +487,10 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
                     hashtags=["#Shorts", "#Galveston", "#Texas"],
                     tags=["shorts", "galveston ferry", "texas bay"],
                 ),
-                model_used="gemini-3.8-flash + gemini-4-hydrogen",
-                models_used=["gemini-3.8-flash", "gemini-4-hydrogen"],
+                model_used="gemini-3.8-flash + gemini-4-neon",
+                models_used=["gemini-3.8-flash", "gemini-4-neon"],
                 merge_strategy="dual_json_merge",
-                tier=active_tier,
+                tier=BrainTier.PAID,
                 budget_mode="hybrid",
                 thinking_level="low",
                 input_tokens=3100,
@@ -522,10 +521,10 @@ def test_ai_brain_generator_prefers_analyze_video_structured_with_details(
 
     meta = gen.generate(video_file, video, profile)
     assert meta.title == "Galveston Ferry Crossing"
-    assert gen.last_model_used == "gemini-3.8-flash + gemini-4-hydrogen"
-    assert gen.last_usage.tier == active_tier.value
+    assert gen.last_model_used == "gemini-3.8-flash + gemini-4-neon"
+    assert gen.last_usage.tier == "paid"
     assert gen.last_usage.budget_mode == "hybrid"
-    assert gen.last_usage.models_used == ("gemini-3.8-flash", "gemini-4-hydrogen")
+    assert gen.last_usage.models_used == ("gemini-3.8-flash", "gemini-4-neon")
     assert gen.last_usage.merge_strategy == "dual_json_merge"
     assert gen.last_usage.input_tokens == 3100
     assert gen.last_usage.output_tokens == 280
@@ -567,14 +566,14 @@ def test_metadata_fallback_chain_ai_brain_to_gemini_to_template(
             return None
 
         def get_app_policy(self) -> object:
-            return SimpleNamespace(llm_tier="standard")
+            return SimpleNamespace(llm_tier="paid")
 
         def list_access_logs(self, *, limit: int = 5, caller_app: str = "") -> list[object]:
             return [
                 SimpleNamespace(
                     action="analyze_video_structured",
                     status="Success",
-                    tier="standard",
+                    tier="paid",
                     budget_mode="paid",
                     input_tokens=4200,
                     output_tokens=510,
@@ -698,16 +697,16 @@ def test_mode_ai_comparison_and_saved_test_video(
     assert video.location_name == "Galveston, Texas"
 
     class _BrainGen:
-        last_model_used = "gemini-3.8-flash + gemini-4-hydrogen"
+        last_model_used = "gemini-3.8-flash + gemini-4-neon"
         last_usage = MetadataUsageStats(
-            model_used="gemini-3.8-flash + gemini-4-hydrogen",
-            tier="standard",
+            model_used="gemini-3.8-flash + gemini-4-neon",
+            tier="paid",
             budget_mode="hybrid",
             input_tokens=3600,
             output_tokens=420,
             estimated_cost_usd=0.00855,
             prompt_chars=950,
-            models_used=("gemini-3.8-flash", "gemini-4-hydrogen"),
+            models_used=("gemini-3.8-flash", "gemini-4-neon"),
             merge_strategy="dual_json_merge",
         )
 
@@ -732,14 +731,14 @@ def test_mode_ai_comparison_and_saved_test_video(
         profile,
         engine=TestAIEngine.AI_BRAIN,
         settings=settings,
-        ai_brain_tier="standard",
+        ai_brain_tier="paid",
         ai_brain_generator=_BrainGen(),
     )
     assert res_brain.ok is True
-    assert res_brain.model_used == "gemini-3.8-flash + gemini-4-hydrogen"
-    assert res_brain.tier_label == "Standard"
+    assert res_brain.model_used == "gemini-3.8-flash + gemini-4-neon"
+    assert res_brain.tier_label == "Paid"
     assert res_brain.budget_label == "⚡ Hybrid"
-    assert res_brain.models_used == ("gemini-3.8-flash", "gemini-4-hydrogen")
+    assert res_brain.models_used == ("gemini-3.8-flash", "gemini-4-neon")
     assert res_brain.merge_strategy == "dual_json_merge"
     assert res_brain.total_tokens == 4020
     assert res_brain.estimated_cost_usd == pytest.approx(0.00855)

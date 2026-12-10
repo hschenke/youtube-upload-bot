@@ -35,9 +35,8 @@ from src.worker.pipeline import build_auto_upload_profile
 logger = logging.getLogger(__name__)
 _META_FILENAME = "meta.json"
 _TIER_DISPLAY: dict[str, str] = {
-    "fast": "Fast",
-    "standard": "Standard",
-    "deep": "Deep",
+    "free": "Free",
+    "paid": "Paid",
     "direct": "Direkt",
     "auto": "Auto",
 }

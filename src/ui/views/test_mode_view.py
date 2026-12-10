@@ -38,15 +38,13 @@ _MODE_OPTIONS = (_MODE_COMPARE, _MODE_AI_BRAIN, _MODE_GEMINI_DIRECT)
 
 _TIER_OPTIONS: tuple[tuple[str, str], ...] = (
     ("auto", "Policy (auto)"),
-    ("fast", "Fast"),
-    ("standard", "Standard"),
-    ("deep", "Deep"),
+    ("free", "Free"),
+    ("paid", "Paid"),
 )
 _EXPECTED_SECONDS_BY_ENGINE: dict[str, float] = {
-    "ai_brain:fast": 16.0,
-    "ai_brain:standard": 28.0,
-    "ai_brain:deep": 38.0,
-    "ai_brain:auto": 26.0,
+    "ai_brain:free": 18.0,
+    "ai_brain:paid": 28.0,
+    "ai_brain:auto": 24.0,
     "gemini_direct": 22.0,
 }
 
@@ -281,7 +279,7 @@ def render_test_mode_view(
 
         mode_key = f"ytbot_mgmt_mode_{current_account.account_id}"
         if st.session_state.get(mode_key) not in _MODE_OPTIONS:
-            st.session_state[mode_key] = _MODE_COMPARE
+            st.session_state[mode_key] = _MODE_COMPARE if gemini_ready else _MODE_AI_BRAIN
 
         selected_mode = st.segmented_control(
             "KI-Vergleichsmodus",
@@ -318,8 +316,9 @@ def render_test_mode_view(
                     format_func=lambda v: tier_labels.get(v, v),
                     key=f"ytbot_mgmt_tier_{current_account.account_id}",
                     help=(
-                        "Fast: Single-Call (Free → Paid-Fallback). "
-                        "Standard & Deep: parallele hybride Dual-Analyse. "
+                        "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
+                        "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele hybride Video-Analyse "
+                        "inkl. Smart-Merge & Free-Fallback. "
                         "Budget & Paid-Limit steuert das Bot-Dashboard unter '💰 Verbrauch'."
                     ),
                 )
@@ -355,7 +354,7 @@ def render_test_mode_view(
                 bar = st.progress(0.03, text="3% • Starte KI-Analyse...")
                 if selected_mode == _MODE_COMPARE:
                     brain_est = _EXPECTED_SECONDS_BY_ENGINE.get(
-                        f"ai_brain:{selected_tier}", 26.0
+                        f"ai_brain:{selected_tier}", 24.0
                     )
                     results[TestAIEngine.AI_BRAIN.value] = _run_engine_with_progress(
                         bar,
@@ -396,7 +395,7 @@ def render_test_mode_view(
                         else TestAIEngine.GEMINI_DIRECT
                     )
                     est = (
-                        _EXPECTED_SECONDS_BY_ENGINE.get(f"ai_brain:{selected_tier}", 26.0)
+                        _EXPECTED_SECONDS_BY_ENGINE.get(f"ai_brain:{selected_tier}", 24.0)
                         if target_engine == TestAIEngine.AI_BRAIN
                         else _EXPECTED_SECONDS_BY_ENGINE["gemini_direct"]
                     )
