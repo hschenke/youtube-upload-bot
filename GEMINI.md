@@ -1,10 +1,5 @@
-# Projekt-Spezifika: `youtube-upload-bot`
+# Project Rules: `youtube-upload-bot`
 
-*(Globale Clean-Code-, Security-, Lint/Test-, Streamlit- und Git-Regeln gelten über `~/.gemini/config/GEMINI.md`.)*
-
-- **Schichten:** `src/config`, `src/domain`, `src/security` (AES-256-GCM Crypto & Web-Session-Cookies, Sanitization, SSRF-Guard, Google Web-OAuth PKCE), `src/storage` (SQLite & Turso Hrana v2, idempotente Migration/Backfill, Multi-Account Queue/Runs/Settings/Sessions), `src/media` (`ffprobe` Rotation-aware & `ffmpeg`-Thumbnails), `src/integrations` (Photos Picker, Drive Staging, YouTube v3), `src/ai` (Gemini Interactions + Files API), `src/notifications` (Resend/SMTP), `src/worker` (Pipeline, Tageszeitplan, Multi-Account CLI), `src/ui` (Mobile-First Top-Bar Streamlit App mit Account-Switcher, Cookie-Bridge & Tabs `Queue`, `Historie`, `Settings`).
-- **Multi-Account & Sessions:** Isolierte `video_queue`, `upload_runs` und `app_settings` (`acct:{account_id}:{key}`) pro `account_id`; Cross-Account-Picking schreibt direkt ins aktive Zielkonto. Browser-Sessions werden 30 Tage via `web_sessions` + AES-256-GCM-Cookie (`st.context.cookies` + `st.components.v2`) gecacht und beim Logout serverseitig widerrufen.
-- **Upload-Logik:** Chronologisch nach `recorded_at ASC`; Hochkant-Videos bis 180 s automatisch als Shorts (`#Shorts`, `public`, `made_for_kids = False`); Querformat als Standard-Video; Metadaten automatisch per KI.
-- **UI & Tests:** Externe OAuth-/Picker-Links nutzen natives `st.link_button` (Iframe-Sandbox). `@st.cache_resource` prüft immer App-Version und `isinstance`. Tests inkl. `AppTest`-Render-Tests für alle Views.
-- **Gemini-Modelle & Security:** Nur aktuelle Modelle (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-4-argon`) via `client.interactions.create(...)` (künftig Migration von `VideoMetadataGenerator` auf `ai_brain`). Vor Bearer-Downloads `validate_google_media_url`, für Pfade `get_safe_filepath`; OAuth Refresh Tokens nur AES-256-GCM-verschlüsselt; nur echte Secrets (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_ENCRYPTION_KEY`, `GEMINI_API_KEY`, `TURSO_URL`, `TURSO_KEY`, `RESEND_API_KEY`, optional `GITHUB_TOKEN`/`SMTP_PASS`) in Env/Secrets.
-- **Versionierung:** `src/__version__.py` (SemVer `v<X.Y.Z>`).
+- **Multi-account & sessions:** Isolate `video_queue`, `upload_runs`, and `app_settings` (`acct:{account_id}:{key}`) per `account_id`; cross-account picking writes to the active target account. Cache browser sessions for 30 days via `web_sessions` + AES-256-GCM cookie (`st.context.cookies` + `st.components.v2`) and revoke server-side on logout.
+- **Upload rules:** Queue chronologically (`recorded_at ASC`); auto-upload vertical videos <= 180 s as Shorts (`#Shorts`, `public`, `made_for_kids = False`), landscape as standard videos; generate metadata via AI.
+- **Token safety:** Always validate Google media URLs with `validate_google_media_url` before sending Bearer tokens.
