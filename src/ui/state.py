@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import streamlit as st
 
 from src.config.constants import (
     AI_BRAIN_POLICY_CACHE_TTL_SECONDS,
+    AI_BRAIN_VERSION_CACHE_TTL_SECONDS,
     HISTORY_UPLOADED_DISPLAY_LIMIT,
     UI_DATA_CACHE_TTL_SECONDS,
     YOUTUBE_VIEWS_CACHE_TTL_SECONDS,
@@ -32,6 +33,7 @@ _QUEUE_SNAPSHOT_CACHE_KEY = "ytbot_cached_queue_snapshot_map"
 _HISTORY_SNAPSHOT_CACHE_KEY = "ytbot_cached_history_snapshot_map"
 _RESEND_KEY_FLAG_CACHE_KEY = "ytbot_cached_resend_key_flags"
 _AI_BRAIN_POLICY_CACHE_KEY = "ytbot_cached_ai_brain_policy"
+_AI_BRAIN_VERSION_CACHE_KEY = "ytbot_cached_ai_brain_version_status"
 
 _VIEWS_CACHE_LOCK = threading.Lock()
 # Maps (account_id, video_id) -> (view_count_or_none, expires_at_mono)
@@ -71,6 +73,11 @@ def invalidate_ai_brain_policy_cache() -> None:
     st.session_state.pop(_AI_BRAIN_POLICY_CACHE_KEY, None)
 
 
+def invalidate_ai_brain_version_cache() -> None:
+    """Invalidiert den gecachten AI-Brain-Versionsstatus."""
+    st.session_state.pop(_AI_BRAIN_VERSION_CACHE_KEY, None)
+
+
 def invalidate_app_cache() -> None:
     """Leert den Session-Cache nach Einstellungs-, Profil- oder Kontowechseln."""
     for key in (
@@ -83,6 +90,7 @@ def invalidate_app_cache() -> None:
         _HISTORY_SNAPSHOT_CACHE_KEY,
         _RESEND_KEY_FLAG_CACHE_KEY,
         _AI_BRAIN_POLICY_CACHE_KEY,
+        _AI_BRAIN_VERSION_CACHE_KEY,
     ):
         st.session_state.pop(key, None)
 
@@ -245,6 +253,43 @@ def store_cached_ai_brain_policy(
         "backend_name": backend_name,
         "connect_error": connect_error,
     }
+
+
+def peek_cached_ai_brain_version_status(
+    *,
+    ttl_seconds: float = AI_BRAIN_VERSION_CACHE_TTL_SECONDS,
+) -> tuple[Any, bool]:
+    """Liest den gecachten AI-Brain-Versionsstatus ohne Netzwerkaufruf."""
+    cached = st.session_state.get(_AI_BRAIN_VERSION_CACHE_KEY)
+    if not isinstance(cached, dict):
+        return None, False
+    ts = cached.get("ts")
+    if not isinstance(ts, (int, float)) or (time.monotonic() - float(ts)) >= ttl_seconds:
+        st.session_state.pop(_AI_BRAIN_VERSION_CACHE_KEY, None)
+        return None, False
+    return cached.get("status"), True
+
+
+def store_cached_ai_brain_version_status(status: Any) -> None:
+    """Speichert den AI-Brain-Versionsstatus in `st.session_state` (~300s TTL)."""
+    st.session_state[_AI_BRAIN_VERSION_CACHE_KEY] = {
+        "ts": time.monotonic(),
+        "status": status,
+    }
+
+
+def get_cached_ai_brain_version_status(
+    fetcher: Callable[[], Any],
+    *,
+    ttl_seconds: float = AI_BRAIN_VERSION_CACHE_TTL_SECONDS,
+) -> Any:
+    """Liefert den gecachten AI-Brain-Versionsstatus oder ruft `fetcher()` bei Miss auf."""
+    cached, hit = peek_cached_ai_brain_version_status(ttl_seconds=ttl_seconds)
+    if hit:
+        return cached
+    status = fetcher()
+    store_cached_ai_brain_version_status(status)
+    return status
 
 
 def peek_cached_youtube_views(

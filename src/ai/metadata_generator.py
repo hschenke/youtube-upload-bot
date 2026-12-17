@@ -22,8 +22,28 @@ except ImportError:  # pragma: no cover
         """Fallback-Exception, falls ai_brain nicht installiert ist."""
 
 
+from src.ai.brain_profile import (
+    AIBrainVersionInfo as AIBrainVersionInfo,
+)
+from src.ai.brain_profile import (
+    build_youtube_app_profile as build_youtube_app_profile,
+)
+from src.ai.brain_profile import (
+    fetch_ai_brain_version_status as fetch_ai_brain_version_status,
+)
+from src.ai.brain_profile import (
+    method_accepts_kwarg,
+    register_app_profile_once,
+)
+from src.ai.brain_profile import (
+    reset_app_profile_registration_cache as reset_app_profile_registration_cache,
+)
+from src.ai.brain_profile import (
+    resolve_version_info_from_brain as resolve_version_info_from_brain,
+)
 from src.config.constants import (
     AI_BRAIN_CALLER_NAME,
+    AI_BRAIN_VIDEO_METADATA_TASK_ID,
     CANDIDATE_MODELS,
     GEMINI_FILE_MAX_WAIT_SECONDS,
     GEMINI_FILE_POLL_INTERVAL_SECONDS,
@@ -322,6 +342,7 @@ class AIBrainVideoMetadataGenerator:
         prompt_chars = len(prompt) + len(system_instruction)
 
         with ai_brain.connect(caller=self._caller) as brain:
+            register_app_profile_once(brain, caller=self._caller, brain_module=ai_brain)
             resolved_tier = self._resolve_policy_tier(brain)
             call_kwargs: dict[str, Any] = {
                 "mime_type": video.mime_type or "video/mp4",
@@ -333,11 +354,14 @@ class AIBrainVideoMetadataGenerator:
 
             detailed_fn = getattr(brain, "analyze_video_structured_with_details", None)
             if callable(detailed_fn):
+                detailed_kwargs = dict(call_kwargs)
+                if method_accepts_kwarg(detailed_fn, "task"):
+                    detailed_kwargs["task"] = AI_BRAIN_VIDEO_METADATA_TASK_ID
                 detailed = detailed_fn(
                     video_path,
                     prompt,
                     GeneratedVideoMetadata,
-                    **call_kwargs,
+                    **detailed_kwargs,
                 )
                 parsed = detailed.parsed
                 self.last_model_used = str(getattr(detailed, "model_used", "") or "")
@@ -375,11 +399,15 @@ class AIBrainVideoMetadataGenerator:
                     merge_strategy=merge_strategy,
                 )
             else:
-                parsed, model_used = brain.analyze_video_structured(
+                legacy_fn = brain.analyze_video_structured
+                legacy_kwargs = dict(call_kwargs)
+                if method_accepts_kwarg(legacy_fn, "task"):
+                    legacy_kwargs["task"] = AI_BRAIN_VIDEO_METADATA_TASK_ID
+                parsed, model_used = legacy_fn(
                     video_path,
                     prompt,
                     GeneratedVideoMetadata,
-                    **call_kwargs,
+                    **legacy_kwargs,
                 )
                 self.last_model_used = str(model_used or "")
                 self.last_usage = self._collect_usage_stats(

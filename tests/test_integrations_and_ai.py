@@ -781,3 +781,390 @@ def test_youtube_uploader_get_video_view_counts_batches_and_parses_safely() -> N
     assert counts["vid_50"] == 101
     assert "vid_missing" not in counts
     assert "vid_bad" not in counts
+
+
+def test_ai_brain_profile_registration_idempotent_and_passes_video_metadata_task(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.__version__ import __version__
+    from src.ai import metadata_generator
+
+    video_file = tmp_path / "profile_clip.mp4"
+    video_file.write_bytes(b"fake-video")
+
+    preset_calls: list[tuple[tuple[object, ...], dict[str, object]]] = []
+    registered_profiles: list[dict[str, object]] = []
+    detailed_calls: list[dict[str, object]] = []
+
+    def _fake_build_task_preset(*args: object, **kwargs: object) -> dict[str, object]:
+        preset_calls.append((args, dict(kwargs)))
+        return {"preset": args[0] if args else "", **kwargs}
+
+    class _FakeAppProfileSpec(dict):
+        def __init__(self, **kwargs: object) -> None:
+            super().__init__(**kwargs)
+
+    class _V45Brain:
+        def __enter__(self) -> _V45Brain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier="paid")
+
+        def register_app_profile(self, profile: dict[str, object]) -> dict[str, object]:
+            registered_profiles.append(profile)
+            return profile
+
+        def analyze_video_structured_with_details(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            *,
+            mime_type: str = "video/mp4",
+            tier: str = "auto",
+            system_instruction: str = "",
+            task: str | None = None,
+            on_action: object = None,
+        ) -> object:
+            detailed_calls.append({"task": task, "tier": tier, "mime_type": mime_type})
+            return SimpleNamespace(
+                parsed=GeneratedVideoMetadata(
+                    title="Ferry Across The Bay",
+                    description="Smooth ferry ride.",
+                    hashtags=["#Ferry", "#Shorts"],
+                    tags=["ferry"],
+                ),
+                model_used="gemini-4-neon",
+                tier="paid",
+                budget_mode="paid",
+                models_used=("gemini-4-neon",),
+                merge_strategy="single",
+                input_tokens=1500,
+                output_tokens=120,
+                thought_tokens=50,
+                estimated_cost_usd=0.004,
+            )
+
+    fake_mod = SimpleNamespace(
+        __version__="0.45.0",
+        AppProfileSpec=_FakeAppProfileSpec,
+        build_task_preset=_fake_build_task_preset,
+        connect=lambda **kw: _V45Brain(),
+        is_configured=lambda: True,
+    )
+    monkeypatch.setattr(metadata_generator, "ai_brain", fake_mod)
+
+    gen = AIBrainVideoMetadataGenerator()
+    profile = UploadProfile(
+        name="shorts",
+        display_name="Shorts",
+        orientation=VideoOrientation.PORTRAIT,
+        required_hashtags=("#Shorts",),
+    )
+    video = VideoQueueItem(id="v_p1", drive_file_id="d_p1", filename="clip.mp4")
+
+    gen.generate(video_file, video, profile)
+    gen.generate(video_file, video, profile)
+
+    assert len(preset_calls) == 1
+    assert preset_calls[0][0] == ("video_analysis",)
+    assert preset_calls[0][1] == {
+        "task_id": "video_metadata",
+        "label": "Video Metadata",
+        "paid_execution_mode": "single",
+    }
+    assert len(registered_profiles) == 1
+    reg = registered_profiles[0]
+    assert reg["app_id"] == "youtube-upload-bot"
+    assert reg["display_name"] == "YouTube-Upload-Bot"
+    assert reg["icon"] == "🎬"
+    assert reg["app_version"] == __version__
+    assert len(reg["tasks"]) == 1  # type: ignore[arg-type]
+    assert len(detailed_calls) == 2
+    assert all(call["task"] == "video_metadata" for call in detailed_calls)
+
+
+def test_ai_brain_legacy_backwards_compatibility_and_registration_error_retry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from src.ai import metadata_generator
+
+    video_file = tmp_path / "compat_clip.mp4"
+    video_file.write_bytes(b"fake-video")
+    profile = UploadProfile(
+        name="shorts",
+        display_name="Shorts",
+        orientation=VideoOrientation.PORTRAIT,
+        required_hashtags=("#Shorts",),
+    )
+    video = VideoQueueItem(id="v_c1", drive_file_id="d_c1", filename="clip.mp4")
+
+    # 1. Älteres ai_brain ohne register_app_profile & ohne task-Parameter auf analyze_video_structured_with_details
+    seen_detailed_no_task: list[str] = []
+
+    class _LegacyDetailedBrain:
+        def __enter__(self) -> _LegacyDetailedBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier="free")
+
+        def analyze_video_structured_with_details(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            *,
+            mime_type: str = "video/mp4",
+            tier: str = "free",
+            system_instruction: str = "",
+        ) -> object:
+            seen_detailed_no_task.append(tier)
+            return SimpleNamespace(
+                parsed=GeneratedVideoMetadata(
+                    title="Legacy Detailed Title",
+                    description="Legacy detailed desc",
+                    hashtags=["#Shorts"],
+                    tags=["legacy"],
+                ),
+                model_used="gemini-3.8-flash",
+                tier="free",
+                budget_mode="free",
+                models_used=("gemini-3.8-flash",),
+                merge_strategy="single",
+                input_tokens=100,
+                output_tokens=20,
+                thought_tokens=0,
+                estimated_cost_usd=0.0,
+            )
+
+    monkeypatch.setattr(
+        metadata_generator,
+        "ai_brain",
+        SimpleNamespace(connect=lambda **kw: _LegacyDetailedBrain(), is_configured=lambda: True),
+    )
+    gen = AIBrainVideoMetadataGenerator()
+    meta1 = gen.generate(video_file, video, profile)
+    assert meta1.title == "Legacy Detailed Title"
+    assert seen_detailed_no_task == ["auto"]
+
+    # 2. Legacy analyze_video_structured mit task-Parameter erhält task="video_metadata"
+    legacy_tasks: list[str | None] = []
+
+    class _TaskAcceptingLegacyBrain:
+        def __enter__(self) -> _TaskAcceptingLegacyBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_app_policy(self) -> object:
+            return SimpleNamespace(llm_tier="free")
+
+        def analyze_video_structured(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            *,
+            mime_type: str = "video/mp4",
+            tier: str = "free",
+            system_instruction: str = "",
+            task: str | None = None,
+        ) -> tuple[GeneratedVideoMetadata, str]:
+            legacy_tasks.append(task)
+            return (
+                GeneratedVideoMetadata(
+                    title="Legacy With Task",
+                    description="Legacy test description",
+                    hashtags=["#Shorts"],
+                    tags=["task"],
+                ),
+                "gemini-3.8-flash",
+            )
+
+    monkeypatch.setattr(
+        metadata_generator,
+        "ai_brain",
+        SimpleNamespace(connect=lambda **kw: _TaskAcceptingLegacyBrain(), is_configured=lambda: True),
+    )
+    meta2 = gen.generate(video_file, video, profile)
+    assert meta2.title == "Legacy With Task"
+    assert legacy_tasks == ["video_metadata"]
+
+    # 3. Fehlgeschlagene Profil-Registrierung wird nicht gecacht und blockiert Generate nicht
+    reg_attempts: list[str] = []
+    should_fail_reg = True
+
+    class _RetryRegBrain:
+        def __enter__(self) -> _RetryRegBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def register_app_profile(self, profile_obj: object) -> object:
+            reg_attempts.append("attempt")
+            if should_fail_reg:
+                raise BrainError("temporary network failure")
+            return profile_obj
+
+        def analyze_video_structured(
+            self,
+            video_path: Path,
+            prompt: str,
+            schema_cls: type[GeneratedVideoMetadata],
+            *,
+            mime_type: str = "video/mp4",
+            tier: str = "free",
+            system_instruction: str = "",
+        ) -> tuple[GeneratedVideoMetadata, str]:
+            return (
+                GeneratedVideoMetadata(
+                    title="Resilient Title",
+                    description="Resilient test description",
+                    hashtags=["#Shorts"],
+                    tags=["ok"],
+                ),
+                "gemini-3.8-flash",
+            )
+
+    monkeypatch.setattr(
+        metadata_generator,
+        "ai_brain",
+        SimpleNamespace(
+            __version__="0.45.0",
+            AppProfileSpec=lambda **kw: kw,
+            build_task_preset=lambda *a, **kw: {"preset": a[0], **kw},
+            connect=lambda **kw: _RetryRegBrain(),
+            is_configured=lambda: True,
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        meta3 = gen.generate(video_file, video, profile)
+    assert meta3.title == "Resilient Title"
+    assert "AI-Brain app profile registration skipped" in caplog.text
+    assert len(reg_attempts) == 1
+
+    should_fail_reg = False
+    gen.generate(video_file, video, profile)
+    gen.generate(video_file, video, profile)
+    assert len(reg_attempts) == 2
+
+
+def test_ai_brain_version_status_resolution_and_fallbacks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.ai import brain_profile
+    from src.ai.metadata_generator import fetch_ai_brain_version_status
+
+    # 1. Fehlender AI_BRAIN_KEY -> None ohne connect()-Aufruf
+    monkeypatch.setattr(
+        brain_profile,
+        "ai_brain",
+        SimpleNamespace(
+            is_configured=lambda: False,
+            connect=lambda **kw: (_ for _ in ()).throw(AssertionError("connect darf nicht laufen")),
+        ),
+    )
+    assert fetch_ai_brain_version_status() is None
+
+    # 2. Up to date
+    class _UpToDateBrain:
+        def __enter__(self) -> _UpToDateBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_version_status(self) -> object:
+            return SimpleNamespace(
+                installed_version="0.45.0",
+                latest_version="0.45.0",
+                is_up_to_date=True,
+                status="Up to date",
+            )
+
+    monkeypatch.setattr(
+        brain_profile,
+        "ai_brain",
+        SimpleNamespace(
+            __version__="0.45.0",
+            is_configured=lambda: True,
+            connect=lambda **kw: _UpToDateBrain(),
+            format_version_caption=lambda s: f"AI-Brain `v{s.installed_version}` · Up to date",
+            build_stale_version_warning=lambda s: None,
+        ),
+    )
+    up_info = fetch_ai_brain_version_status()
+    assert up_info is not None
+    assert up_info.status == "Up to date"
+    assert up_info.is_up_to_date is True
+    assert "Up to date" in up_info.caption
+    assert up_info.warning is None
+
+    # 3. Update available
+    class _StaleBrain:
+        def __enter__(self) -> _StaleBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def get_version_status(self) -> object:
+            return SimpleNamespace(
+                installed_version="0.44.0",
+                latest_version="0.45.0",
+                is_up_to_date=False,
+                status="Update available",
+            )
+
+    monkeypatch.setattr(
+        brain_profile,
+        "ai_brain",
+        SimpleNamespace(
+            __version__="0.44.0",
+            is_configured=lambda: True,
+            connect=lambda **kw: _StaleBrain(),
+        ),
+    )
+    stale_info = fetch_ai_brain_version_status()
+    assert stale_info is not None
+    assert stale_info.status == "Update available"
+    assert stale_info.is_up_to_date is False
+    assert "Update available" in stale_info.caption
+    assert stale_info.warning is not None
+    assert "Manage app -> Reboot app" in stale_info.warning
+
+    # 4. Älteres ai_brain ohne get_version_status() -> sauberer Unknown-Fallback
+    class _OldVersionlessBrain:
+        def __enter__(self) -> _OldVersionlessBrain:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    monkeypatch.setattr(
+        brain_profile,
+        "ai_brain",
+        SimpleNamespace(
+            __version__="0.44.0",
+            is_configured=lambda: True,
+            connect=lambda **kw: _OldVersionlessBrain(),
+        ),
+    )
+    old_info = fetch_ai_brain_version_status()
+    assert old_info is not None
+    assert old_info.installed_version == "0.44.0"
+    assert old_info.status == "Unknown"
+    assert old_info.warning is None

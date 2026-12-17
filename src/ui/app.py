@@ -5,6 +5,11 @@ from __future__ import annotations
 import streamlit as st
 
 from src.__version__ import __version__
+from src.ai.metadata_generator import (
+    AIBrainVersionInfo,
+    fetch_ai_brain_version_status,
+    is_ai_brain_configured,
+)
 from src.config.settings import AppSettings, load_app_settings
 from src.domain.exceptions import BotError, GoogleAuthError
 from src.domain.models import GoogleAccountRecord
@@ -21,6 +26,7 @@ from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
 from src.ui.state import (
     ensure_app_cache_version,
+    get_cached_ai_brain_version_status,
     get_cached_google_accounts,
     get_cached_runtime_settings,
     invalidate_app_cache,
@@ -294,6 +300,25 @@ def _render_token_expiry_banner(
         pass
 
 
+def _resolve_ai_brain_version_status() -> AIBrainVersionInfo | None:
+    """Liest den gecachten AI-Brain-Versionsstatus nur bei konfiguriertem `AI_BRAIN_KEY`."""
+    if not is_ai_brain_configured():
+        return None
+    return get_cached_ai_brain_version_status(fetch_ai_brain_version_status)
+
+
+def _render_ai_brain_version_warning(version_info: AIBrainVersionInfo | None) -> None:
+    """Zeigt bei veraltetem AI-Brain-Container einen vollbreiten Reboot-Hinweis."""
+    if version_info is not None and version_info.warning:
+        st.warning(version_info.warning)
+
+
+def _render_ai_brain_version_footer(version_info: AIBrainVersionInfo | None) -> None:
+    """Zeigt den kompakten Live-Versionsstatus im App-Footer (kein Sidebar-Layout)."""
+    if version_info is not None and version_info.caption:
+        st.caption(version_info.caption)
+
+
 def run_streamlit_app() -> None:
     """Initialisiert Seite, OAuth-Callback, Cookie-Login, Top-Navigation und Teilansicht."""
     st.set_page_config(
@@ -332,7 +357,9 @@ def run_streamlit_app() -> None:
 
     selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
     st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
+    version_info = _resolve_ai_brain_version_status()
     _render_token_expiry_banner(global_settings, account_settings, current_account, accounts)
+    _render_ai_brain_version_warning(version_info)
 
     if selected_page == "🎬 Queue":
         render_queue_view(account_settings, repository, current_account, accounts)
@@ -348,4 +375,5 @@ def run_streamlit_app() -> None:
     else:
         render_settings_view(account_settings, repository, current_account, accounts)
 
+    _render_ai_brain_version_footer(version_info)
     sync_busy_overlay()

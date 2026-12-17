@@ -20,7 +20,11 @@ except ImportError:  # pragma: no cover
         """Fallback-Exception, falls ai_brain nicht installiert ist."""
 
 
-from src.ai.metadata_generator import is_ai_brain_configured
+from src.ai.metadata_generator import (
+    is_ai_brain_configured,
+    register_app_profile_once,
+    resolve_version_info_from_brain,
+)
 from src.config.constants import (
     AI_BRAIN_CALLER_NAME,
     FULL_HOUR_UPLOAD_OPTIONS,
@@ -44,7 +48,9 @@ from src.ui.state import (
     invalidate_ai_brain_policy_cache,
     invalidate_app_cache,
     peek_cached_ai_brain_policy,
+    peek_cached_ai_brain_version_status,
     store_cached_ai_brain_policy,
+    store_cached_ai_brain_version_status,
 )
 from src.worker.schedule import normalize_full_hour_time
 
@@ -170,6 +176,11 @@ def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
     """Liest die AI-Brain-Policy mit sauberem Fehler-Fallback."""
     try:
         with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
+            register_app_profile_once(brain, caller=AI_BRAIN_CALLER_NAME, brain_module=ai_brain)
+            if not peek_cached_ai_brain_version_status()[1]:
+                store_cached_ai_brain_version_status(
+                    resolve_version_info_from_brain(brain, brain_module=ai_brain)
+                )
             policy = brain.get_app_policy()
             backend_name = str(getattr(brain, "backend_name", "") or "Cloud")
             return policy, backend_name, ""
@@ -186,6 +197,7 @@ def _render_runtime_settings_section(
     policy: Any = None,
     backend_name: str = "",
     connect_error: str = "",
+    version_info: Any = None,
 ) -> None:
     has_own_resend_key = get_cached_has_resend_key(repository, current_account.account_id)
     has_global_resend_key = bool(settings.resend_api_key) and not has_own_resend_key
@@ -231,6 +243,9 @@ def _render_runtime_settings_section(
                 if policy is not None:
                     safe_backend = html.escape(backend_name)
                     st.caption(f"Status: `Connected` ({safe_backend})")
+                    version_caption = str(getattr(version_info, "caption", "") or "").strip()
+                    if version_caption:
+                        st.caption(version_caption)
                     tier_options = [BrainTier.FREE, BrainTier.PAID]
                     tier_idx = (
                         tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0
@@ -242,8 +257,8 @@ def _render_runtime_settings_section(
                         format_func=lambda t: _TIER_LABELS.get(str(t.value), str(t.value)),
                         help=(
                             "Free ($0 · Free-Grundsequenz): strikt kostenlose Modelle mit automatischem Failover. "
-                            "Paid (Dual-Slot Free+Paid Hybrid · Paid-Grundsequenz): parallele Video-Analyse inkl. "
-                            "Smart-Merge & automatischem Free-Fallback. "
+                            "Paid (Task-Profil `video_metadata`): standardmäßig `Single` für günstige Video-Analyse "
+                            "(im Bot-Dashboard auf `Dual-Merge` umschaltbar) inkl. Free-Fallback. "
                             "Budgetlimit wird zentral im Bot-Dashboard unter '💰 Verbrauch' gesteuert."
                         ),
                     )
@@ -406,6 +421,8 @@ def render_settings_view(
             policy, backend_name, connect_error = _fetch_ai_brain_policy()
             store_cached_ai_brain_policy(policy, backend_name, connect_error)
 
+    version_info = peek_cached_ai_brain_version_status()[0] if ai_brain_available else None
+
     _render_runtime_settings_section(
         settings,
         repository,
@@ -414,4 +431,5 @@ def render_settings_view(
         policy=policy,
         backend_name=backend_name,
         connect_error=connect_error,
+        version_info=version_info,
     )
