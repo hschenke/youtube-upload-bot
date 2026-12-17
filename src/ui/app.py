@@ -313,12 +313,6 @@ def _render_ai_brain_version_warning(version_info: AIBrainVersionInfo | None) ->
         st.warning(version_info.warning)
 
 
-def _render_ai_brain_version_footer(version_info: AIBrainVersionInfo | None) -> None:
-    """Zeigt den kompakten Live-Versionsstatus im App-Footer (kein Sidebar-Layout)."""
-    if version_info is not None and version_info.caption:
-        st.caption(version_info.caption)
-
-
 def run_streamlit_app() -> None:
     """Initialisiert Seite, OAuth-Callback, Cookie-Login, Top-Navigation und Teilansicht."""
     st.set_page_config(
@@ -375,5 +369,4 @@ def run_streamlit_app() -> None:
     else:
         render_settings_view(account_settings, repository, current_account, accounts)
 
-    _render_ai_brain_version_footer(version_info)
     sync_busy_overlay()

@@ -188,6 +188,31 @@ def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
         return None, "", type(exc).__name__
 
 
+def _clean_version_field(value: Any) -> str:
+    return str(value or "").replace("`", "").replace("\n", " ").strip()
+
+
+def _format_ai_brain_heading(version_info: Any) -> str:
+    """Formatiert den AI-Brain-Titel platzsparend inkl. Version und Up-to-date-Status."""
+    base = "**🧠 AI-Brain**"
+    installed = _clean_version_field(getattr(version_info, "installed_version", ""))
+    if version_info is None or not installed:
+        return base
+    ver_tag = installed if installed.startswith(("v", "V")) else f"v{installed}"
+    status = _clean_version_field(getattr(version_info, "status", ""))
+    latest = _clean_version_field(getattr(version_info, "latest_version", ""))
+    if status == "Up to date":
+        detail = f"`{ver_tag}` · Up to date"
+    elif status == "Update available" and latest:
+        latest_tag = latest if latest.startswith(("v", "V")) else f"v{latest}"
+        detail = f"`{ver_tag}` · Update available: `{latest_tag}`"
+    elif status == "Update available":
+        detail = f"`{ver_tag}` · Update available"
+    else:
+        detail = f"`{ver_tag}`"
+    return f"{base} ({detail})"
+
+
 def _render_runtime_settings_section(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -239,13 +264,10 @@ def _render_runtime_settings_section(
 
             if ai_brain_available:
                 st.divider()
-                st.markdown("**🧠 AI-Brain**")
+                st.markdown(_format_ai_brain_heading(version_info))
                 if policy is not None:
                     safe_backend = html.escape(backend_name)
                     st.caption(f"Status: `Connected` ({safe_backend})")
-                    version_caption = str(getattr(version_info, "caption", "") or "").strip()
-                    if version_caption:
-                        st.caption(version_caption)
                     tier_options = [BrainTier.FREE, BrainTier.PAID]
                     tier_idx = (
                         tier_options.index(policy.llm_tier) if policy.llm_tier in tier_options else 0

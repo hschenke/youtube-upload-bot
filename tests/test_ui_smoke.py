@@ -824,6 +824,54 @@ def test_ai_brain_version_status_session_cache_ttl(monkeypatch: pytest.MonkeyPat
     assert fourth.caption.endswith("(#3)")
 
 
+def test_format_ai_brain_heading_inline_variants() -> None:
+    from src.ai.brain_profile import AIBrainVersionInfo
+
+    assert settings_view._format_ai_brain_heading(None) == "**🧠 AI-Brain**"
+    assert (
+        settings_view._format_ai_brain_heading(
+            AIBrainVersionInfo(
+                installed_version="0.45.0",
+                latest_version="0.45.0",
+                status="Up to date",
+                is_up_to_date=True,
+            )
+        )
+        == "**🧠 AI-Brain** (`v0.45.0` · Up to date)"
+    )
+    assert (
+        settings_view._format_ai_brain_heading(
+            AIBrainVersionInfo(
+                installed_version="0.44.0",
+                latest_version="0.45.0",
+                status="Update available",
+                is_up_to_date=False,
+            )
+        )
+        == "**🧠 AI-Brain** (`v0.44.0` · Update available: `v0.45.0`)"
+    )
+    assert (
+        settings_view._format_ai_brain_heading(
+            AIBrainVersionInfo(
+                installed_version="0.44.0",
+                latest_version="",
+                status="Update available",
+                is_up_to_date=False,
+            )
+        )
+        == "**🧠 AI-Brain** (`v0.44.0` · Update available)"
+    )
+    assert (
+        settings_view._format_ai_brain_heading(
+            AIBrainVersionInfo(
+                installed_version="0.45.0",
+                status="Unknown",
+            )
+        )
+        == "**🧠 AI-Brain** (`v0.45.0`)"
+    )
+
+
 def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -859,7 +907,7 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
 
         run_streamlit_app()
 
-    # 1. Ohne AI_BRAIN_KEY: sauberer Fallback ohne Versions-Warnung oder Exception
+    # 1. Ohne AI_BRAIN_KEY: sauberer Fallback ohne Versions-Warnung, Footer-Caption oder Inline-Version
     ui_app._get_shared_repository.clear()
     app_no_key = AppTest.from_function(_run_app)
     app_no_key.session_state["ytbot_logged_in_account_id"] = "acc_ver_ui"
@@ -867,8 +915,9 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
     assert not app_no_key.exception
     assert not any("Outdated AI-Brain" in w.value for w in app_no_key.warning)
     assert not any("AI-Brain `v" in c.value for c in app_no_key.caption)
+    assert not any("AI-Brain** (`v" in md.value for md in app_no_key.markdown)
 
-    # 2. Mit AI_BRAIN_KEY & "Up to date": zeigt Status-Caption, keine Warnung, Session-Cache greift
+    # 2. Mit AI_BRAIN_KEY & "Up to date": kein Footer-Ballast auf Queue, Inline-Status hinter Titel in Settings
     fetch_calls = 0
     current_status = AIBrainVersionInfo(
         installed_version="0.45.0",
@@ -884,34 +933,6 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
         fetch_calls += 1
         return current_status
 
-    monkeypatch.setattr(ui_app, "is_ai_brain_configured", lambda: True)
-    monkeypatch.setattr(ui_app, "fetch_ai_brain_version_status", _fake_fetch)
-
-    app_ok = AppTest.from_function(_run_app)
-    app_ok.session_state["ytbot_logged_in_account_id"] = "acc_ver_ui"
-    app_ok.run(timeout=15)
-    assert not app_ok.exception
-    assert fetch_calls == 1
-    assert any("AI-Brain `v0.45.0` · Up to date" in c.value for c in app_ok.caption)
-    assert not any("Outdated AI-Brain" in w.value for w in app_ok.warning)
-
-    app_ok.run(timeout=15)
-    assert not app_ok.exception
-    assert fetch_calls == 1
-
-    # 3. Bei "Update available": Warnbanner mit Reboot-Hinweis + Settings-Caption
-    current_status = AIBrainVersionInfo(
-        installed_version="0.44.0",
-        latest_version="0.45.0",
-        status="Update available",
-        is_up_to_date=False,
-        caption="AI-Brain `v0.44.0` · Update available (`v0.45.0`)",
-        warning=(
-            "Outdated AI-Brain (`v0.44.0` instead of `v0.45.0`). "
-            "Please run **Manage app -> Reboot app** in Streamlit Cloud."
-        ),
-    )
-
     class _FakeSettingsBrain:
         backend_name = "Turso"
 
@@ -926,14 +947,56 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
 
         def get_version_status(self) -> object:
             return SimpleNamespace(
-                installed_version="0.44.0",
-                latest_version="0.45.0",
-                is_up_to_date=False,
-                status="Update available",
+                installed_version=current_status.installed_version,
+                latest_version=current_status.latest_version,
+                is_up_to_date=current_status.is_up_to_date,
+                status=current_status.status,
             )
 
+    monkeypatch.setattr(ui_app, "is_ai_brain_configured", lambda: True)
+    monkeypatch.setattr(ui_app, "fetch_ai_brain_version_status", _fake_fetch)
     monkeypatch.setattr(settings_view, "is_ai_brain_configured", lambda: True)
     monkeypatch.setattr(settings_view.ai_brain, "connect", lambda **kw: _FakeSettingsBrain())
+
+    app_ok = AppTest.from_function(_run_app)
+    app_ok.session_state["ytbot_logged_in_account_id"] = "acc_ver_ui"
+    app_ok.run(timeout=15)
+    assert not app_ok.exception
+    assert fetch_calls == 1
+    assert not any("AI-Brain `v0.45.0`" in c.value for c in app_ok.caption)
+    assert not any("Outdated AI-Brain" in w.value for w in app_ok.warning)
+
+    app_ok.run(timeout=15)
+    assert not app_ok.exception
+    assert fetch_calls == 1
+
+    app_ok_settings = AppTest.from_function(_run_app)
+    app_ok_settings.session_state["ytbot_logged_in_account_id"] = "acc_ver_ui"
+    app_ok_settings.query_params["view"] = "settings"
+    app_ok_settings.run(timeout=15)
+    assert not app_ok_settings.exception
+    assert any(
+        "**🧠 AI-Brain** (`v0.45.0` · Up to date)" in md.value
+        for md in app_ok_settings.markdown
+    )
+    assert any("Connected" in c.value for c in app_ok_settings.caption)
+    assert not any(
+        "AI-Brain `v0.45.0`" in c.value or "Up to date" in c.value
+        for c in app_ok_settings.caption
+    )
+
+    # 3. Bei "Update available": Warnbanner mit Reboot-Hinweis + Inline-Status hinter Titel in Settings
+    current_status = AIBrainVersionInfo(
+        installed_version="0.44.0",
+        latest_version="0.45.0",
+        status="Update available",
+        is_up_to_date=False,
+        caption="AI-Brain `v0.44.0` · Update available (`v0.45.0`)",
+        warning=(
+            "Outdated AI-Brain (`v0.44.0` instead of `v0.45.0`). "
+            "Please run **Manage app -> Reboot app** in Streamlit Cloud."
+        ),
+    )
 
     app_stale = AppTest.from_function(_run_app)
     app_stale.session_state["ytbot_logged_in_account_id"] = "acc_ver_ui"
@@ -941,6 +1004,13 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
     app_stale.run(timeout=15)
     assert not app_stale.exception
     assert any("Manage app -> Reboot app" in w.value for w in app_stale.warning)
-    assert any("Update available (`v0.45.0`)" in c.value for c in app_stale.caption)
+    assert any(
+        "**🧠 AI-Brain** (`v0.44.0` · Update available: `v0.45.0`)" in md.value
+        for md in app_stale.markdown
+    )
     assert any("Connected" in c.value for c in app_stale.caption)
+    assert not any(
+        "Update available" in c.value or "AI-Brain `v0.44.0`" in c.value
+        for c in app_stale.caption
+    )
     ui_app._get_shared_repository.clear()
