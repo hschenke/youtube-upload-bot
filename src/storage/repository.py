@@ -17,7 +17,7 @@ from src.config.constants import (
     RESEND_API_KEY_PURPOSE,
     WEB_SESSION_TTL_SECONDS,
 )
-from src.config.settings import AppSettings
+from src.config.settings import AppSettings, parse_allowed_google_emails
 from src.domain.enums import VideoQueueStatus
 from src.domain.exceptions import GoogleAuthError, StorageError
 from src.domain.models import (
@@ -1067,15 +1067,8 @@ class SqlBotRepository:
             provider = base.email_provider
 
         raw_allowed = _pick_str("allowed_google_emails", "")
-        allowed_emails = (
-            tuple(
-                email.strip().lower()
-                for email in raw_allowed.split(",")
-                if email.strip()
-            )
-            if "allowed_google_emails" in stored
-            else base.allowed_google_emails
-        )
+        db_allowed = parse_allowed_google_emails(raw_allowed)
+        allowed_emails = db_allowed if db_allowed else base.allowed_google_emails
 
         return replace(
             base,

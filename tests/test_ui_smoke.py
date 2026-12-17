@@ -1014,3 +1014,83 @@ def test_live_ai_brain_version_status_banner_and_fallbacks_apptest(
         for c in app_stale.caption
     )
     ui_app._get_shared_repository.clear()
+
+
+def test_settings_view_allowlist_validation_and_save_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "ui_allowlist.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("ALLOWED_GOOGLE_EMAILS", raising=False)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        repo.upsert_google_account(
+            GoogleAccountRecord(
+                account_id="acc_allow_ui",
+                email="owner@example.com",
+                display_name="Owner",
+                youtube_channel_title="Owner Channel",
+                encrypted_refresh_token="enc_owner",
+            ),
+            set_active=True,
+        )
+    finally:
+        repo.close()
+
+    def _run_settings() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_settings)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_allow_ui"
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Keine E-Mail-Allowlist aktiv" in c.value for c in app.caption)
+
+    # 1. Selbst-Aussperrung blockieren
+    allow_input = next(
+        ti for ti in app.text_input if ti.label == "Erlaubte Google-Konten (Allowlist)"
+    )
+    allow_input.set_value("other@example.com")
+    next(b for b in app.button if b.label == "💾 Speichern").click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("selbst aussperrst" in err.value for err in app.error)
+
+    # 2. Ungültige E-Mail blockieren
+    allow_input = next(
+        ti for ti in app.text_input if ti.label == "Erlaubte Google-Konten (Allowlist)"
+    )
+    allow_input.set_value("owner@example.com, not-an-email")
+    next(b for b in app.button if b.label == "💾 Speichern").click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Ungültige E-Mail-Adresse" in err.value for err in app.error)
+
+    # 3. Gültige Allowlist speichern -> global in DB + Lock-Caption aktiv
+    allow_input = next(
+        ti for ti in app.text_input if ti.label == "Erlaubte Google-Konten (Allowlist)"
+    )
+    allow_input.set_value("owner@example.com, second@example.com")
+    next(b for b in app.button if b.label == "💾 Speichern").click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Zugriff beschränkt auf 2 erlaubte Konten" in c.value for c in app.caption)
+
+    check_repo = create_repository(base)
+    try:
+        loaded = check_repo.load_runtime_settings(base)
+        assert loaded.allowed_google_emails == ("owner@example.com", "second@example.com")
+    finally:
+        check_repo.close()
+    ui_app._get_shared_repository.clear()

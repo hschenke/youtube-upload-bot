@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -75,6 +75,52 @@ def _parse_bool(raw: Any, default: bool) -> bool:
     if lowered in {"0", "false", "no", "off"}:
         return False
     return default
+
+
+def parse_allowed_google_emails(raw: Any) -> tuple[str, ...]:
+    """Parst eine kommagetrennte E-Mail-Liste oder Sequenz eindeutig und kleingeschrieben."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        tokens = raw.replace(";", ",").replace("\r", "\n").replace("\n", ",").split(",")
+    elif isinstance(raw, Iterable) and not isinstance(raw, bytes | bytearray | Mapping):
+        tokens = [
+            part
+            for item in raw
+            for part in str(item).replace(";", ",").replace("\r", "\n").replace("\n", ",").split(",")
+        ]
+    else:
+        return ()
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for token in tokens:
+        cleaned = token.strip().lower()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            result.append(cleaned)
+    return tuple(result)
+
+
+def _is_valid_email_address(entry: str) -> bool:
+    if not entry or any(ch.isspace() for ch in entry) or entry.count("@") != 1:
+        return False
+    local, domain = entry.split("@")
+    if not local or not domain or "." not in domain:
+        return False
+    return not domain.startswith(".") and not domain.endswith(".") and ".." not in domain
+
+
+def validate_allowed_google_emails(raw: Any) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Trennt geparste E-Mail-Einträge in `(valid_emails, invalid_emails)`."""
+    valid: list[str] = []
+    invalid: list[str] = []
+    for entry in parse_allowed_google_emails(raw):
+        if _is_valid_email_address(entry):
+            valid.append(entry)
+        else:
+            invalid.append(entry)
+    return tuple(valid), tuple(invalid)
 
 
 def _load_yaml_settings(yaml_path: Path) -> dict[str, Any]:
@@ -237,6 +283,15 @@ def load_app_settings(
     if gemini_model not in allowed_models:
         gemini_model = allowed_models[0]
 
+    env_allowed = os.getenv("ALLOWED_GOOGLE_EMAILS")
+    raw_allowed_emails: Any = env_allowed.strip() if (env_allowed and env_allowed.strip()) else None
+    if raw_allowed_emails is None:
+        secret_allowed = secrets_map.get("ALLOWED_GOOGLE_EMAILS")
+        if secret_allowed is not None and (not isinstance(secret_allowed, str) or secret_allowed.strip()):
+            raw_allowed_emails = secret_allowed
+    if raw_allowed_emails is None:
+        raw_allowed_emails = yaml_data.get("allowed_google_emails")
+
     return AppSettings(
         google_client_id=_get_config_value("GOOGLE_CLIENT_ID", secrets_map),
         google_client_secret=_get_config_value("GOOGLE_CLIENT_SECRET", secrets_map),
@@ -254,6 +309,7 @@ def load_app_settings(
         turso_url=_get_config_value("TURSO_URL", secrets_map),
         turso_key=_get_config_value("TURSO_KEY", secrets_map),
         local_db_path=_get_config_value("LOCAL_DB_PATH", secrets_map, DEFAULT_LOCAL_DB_PATH),
+        allowed_google_emails=parse_allowed_google_emails(raw_allowed_emails),
         email_provider=_get_config_value("EMAIL_PROVIDER", secrets_map, "resend").lower(),
         resend_api_key=_get_config_value("RESEND_API_KEY", secrets_map),
         email_to=_get_config_value("EMAIL_TO", secrets_map),

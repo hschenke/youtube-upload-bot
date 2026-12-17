@@ -210,6 +210,9 @@ class GoogleWebOAuthFlow:
             raise GoogleAuthError("Google-Kontoinformationen (ID/E-Mail) konnten nicht geladen werden.")
 
         if self._settings.allowed_google_emails and email.lower() not in self._settings.allowed_google_emails:
+            raw_rejected_refresh = str(token_payload.get("refresh_token") or "").strip()
+            self._revoke_token_best_effort(raw_rejected_refresh or access_token)
+            logger.warning("Blocked unauthorized Google OAuth login attempt.")
             raise GoogleAuthError(
                 f"Dieses Google-Konto ({email}) ist für diese App nicht freigeschaltet."
             )
@@ -253,6 +256,20 @@ class GoogleWebOAuthFlow:
         saved = repository.get_google_account(account_id) or record
         return saved, next_view
 
+    def _revoke_token_best_effort(self, raw_token: str) -> None:
+        """Widerruft ein Google OAuth Token per Best-Effort ohne Exceptions nach außen zu reichen."""
+        clean_token = (raw_token or "").strip()
+        if not clean_token:
+            return
+        try:
+            self._http.post(
+                GOOGLE_OAUTH_REVOKE_URI,
+                data={"token": clean_token},
+                timeout=DEFAULT_HTTP_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning("Google OAuth token revoke skipped (%s).", type(exc).__name__)
+
     def disconnect_account(
         self,
         account: GoogleAccountRecord,
@@ -264,13 +281,10 @@ class GoogleWebOAuthFlow:
                 plain_token = decrypt_secret(
                     account.encrypted_refresh_token, self._settings.oauth_encryption_key
                 )
-                self._http.post(
-                    GOOGLE_OAUTH_REVOKE_URI,
-                    data={"token": plain_token},
-                    timeout=DEFAULT_HTTP_TIMEOUT_SECONDS,
-                )
             except Exception as exc:
-                logger.warning("Token-Revoke bei Google übersprungen (%s).", type(exc).__name__)
+                logger.warning("Token decrypt before revoke skipped (%s).", type(exc).__name__)
+            else:
+                self._revoke_token_best_effort(plain_token)
         clear_credentials_cache()
         repository.delete_google_account(account.account_id)
 

@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 import requests
-from src.config.settings import load_app_settings
+from src.config.settings import load_app_settings, validate_allowed_google_emails
 from src.domain.exceptions import GoogleAuthError
 from src.security.crypto import decrypt_secret, encrypt_secret, generate_encryption_key
 from src.security.google_oauth import (
@@ -210,7 +210,15 @@ def test_google_oauth_allowlist_blocks_unauthorized_email(
     settings = repo.load_runtime_settings(base)
 
     class FakeSession(requests.Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.revoked_tokens: list[str] = []
+
         def post(self, url: str, **kwargs: object) -> object:
+            if "revoke" in url:
+                data = kwargs.get("data") or {}
+                self.revoked_tokens.append(str(data.get("token") or ""))
+                return SimpleNamespace(status_code=200)
             return SimpleNamespace(
                 status_code=200,
                 json=lambda: {"access_token": "tok", "refresh_token": "1//ref"},
@@ -222,13 +230,53 @@ def test_google_oauth_allowlist_blocks_unauthorized_email(
                 json=lambda: {"id": "intruder", "email": "other@example.com", "name": "Other"},
             )
 
+    fake_http = FakeSession()
     try:
-        flow = GoogleWebOAuthFlow(settings, session=FakeSession())
+        flow = GoogleWebOAuthFlow(settings, session=fake_http)
         auth_url = flow.build_stateless_authorization_url(redirect_uri="https://ytbot.streamlit.app")
         state = parse_qs(urlparse(auth_url).query)["state"][0]
         with pytest.raises(GoogleAuthError, match="nicht freigeschaltet"):
             flow.handle_callback(code="c", state=state, repository=repo)
         assert repo.list_google_accounts() == []
+        assert fake_http.revoked_tokens == ["1//ref"]
+    finally:
+        repo.close()
+
+
+def test_allowed_google_emails_env_parsing_validation_and_db_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "allow_env.db"))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.setenv(
+        "ALLOWED_GOOGLE_EMAILS",
+        " A@Example.com ; b@example.com,\na@example.com ",
+    )
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    assert base.allowed_google_emails == ("a@example.com", "b@example.com")
+
+    valid, invalid = validate_allowed_google_emails(
+        "Ok@Example.com, bad-entry, @missing.de, user@.bad, user@bad..com, ok@example.com"
+    )
+    assert valid == ("ok@example.com",)
+    assert invalid == ("bad-entry", "@missing.de", "user@.bad", "user@bad..com")
+
+    repo = create_repository(base)
+    try:
+        assert repo.load_runtime_settings(base).allowed_google_emails == (
+            "a@example.com",
+            "b@example.com",
+        )
+        repo.save_runtime_settings({"allowed_google_emails": "db@example.com"})
+        assert repo.load_runtime_settings(base).allowed_google_emails == ("db@example.com",)
+
+        repo.save_runtime_settings({"allowed_google_emails": ""})
+        assert repo.load_runtime_settings(base).allowed_google_emails == (
+            "a@example.com",
+            "b@example.com",
+        )
     finally:
         repo.close()
 

@@ -30,7 +30,7 @@ from src.config.constants import (
     FULL_HOUR_UPLOAD_OPTIONS,
     SUPPORTED_SCHEDULE_TIMEZONES,
 )
-from src.config.settings import AppSettings
+from src.config.settings import AppSettings, validate_allowed_google_emails
 from src.domain.enums import VideoQueueStatus
 from src.domain.exceptions import BotError
 from src.domain.models import GoogleAccountRecord
@@ -65,6 +65,23 @@ _TIER_LABELS: dict[str, str] = {
 }
 
 
+def _validate_allowlist_for_save(
+    raw_input: str,
+    current_email: str,
+) -> tuple[tuple[str, ...], str | None]:
+    """Prüft die Allowlist-Eingabe und verhindert ein versehentliches Aussperren."""
+    valid, invalid = validate_allowed_google_emails(raw_input)
+    if invalid:
+        return (), f"Ungültige E-Mail-Adresse(n) in der Allowlist: {', '.join(invalid)}"
+    clean_current = current_email.strip().lower()
+    if valid and clean_current and clean_current not in valid:
+        return (), (
+            f"Deine aktuelle E-Mail ({current_email}) muss in der Allowlist enthalten sein, "
+            "damit du dich nicht selbst aussperrst."
+        )
+    return valid, None
+
+
 def _render_google_accounts_section(
     settings: AppSettings,
     repository: SqlBotRepository,
@@ -73,6 +90,16 @@ def _render_google_accounts_section(
 ) -> None:
     with st.container(border=True):
         st.subheader("Google-Konten")
+        if settings.allowed_google_emails:
+            count = len(settings.allowed_google_emails)
+            unit = "erlaubtes Konto" if count == 1 else "erlaubte Konten"
+            st.caption(
+                f"🔒 Zugriff beschränkt auf {count} {unit} (Einstellungen → Erweitert)."
+            )
+        else:
+            st.caption(
+                "⚠️ Keine E-Mail-Allowlist aktiv – Zugriff unter Einstellungen → Erweitert einschränken."
+            )
 
         switch_id: str | None = None
         disconnect_id: str | None = None
@@ -319,6 +346,15 @@ def _render_runtime_settings_section(
                 e1, e2 = st.columns(2)
                 email_from = e1.text_input("Absender", value=settings.email_from)
                 streamlit_url = e2.text_input("App-URL", value=settings.streamlit_app_url)
+                allowed_emails_input = st.text_input(
+                    "Erlaubte Google-Konten (Allowlist)",
+                    value=", ".join(settings.allowed_google_emails),
+                    placeholder="konto1@gmail.com, konto2@gmail.com",
+                    help=(
+                        "Kommagetrennte Liste erlaubter Google-E-Mails (global für alle Konten). "
+                        "Leer = Fallback auf ALLOWED_GOOGLE_EMAILS-Secret oder offen."
+                    ),
+                )
 
             submitted = st.form_submit_button(
                 "💾 Speichern",
@@ -354,6 +390,14 @@ def _render_runtime_settings_section(
             return
 
         if submitted:
+            valid_allowlist, allowlist_error = _validate_allowlist_for_save(
+                allowed_emails_input,
+                current_account.email,
+            )
+            if allowlist_error:
+                mail_status.error(allowlist_error)
+                return
+
             repository.save_runtime_settings(
                 {
                     "auto_upload_enabled": "true" if auto_upload_enabled else "false",
@@ -366,6 +410,7 @@ def _render_runtime_settings_section(
                     "notify_on_error": "true" if notify_error else "false",
                     "notify_on_empty_queue": "true" if notify_empty else "false",
                     "streamlit_app_url": streamlit_url.strip().rstrip("/"),
+                    "allowed_google_emails": ",".join(valid_allowlist),
                 },
                 account_id=current_account.account_id,
             )
