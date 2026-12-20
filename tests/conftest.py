@@ -30,5 +30,6 @@ def _isolate_test_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         "USE_AI_BRAIN",
         "GEMINI_API_KEY",
         "RESEND_API_KEY",
+        "RESEND_API_KEYS",
     ):
         monkeypatch.delenv(var, raising=False)

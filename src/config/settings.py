@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -123,6 +124,47 @@ def validate_allowed_google_emails(raw: Any) -> tuple[tuple[str, ...], tuple[str
     return tuple(valid), tuple(invalid)
 
 
+def parse_resend_api_keys(raw: Any) -> tuple[tuple[str, str], ...]:
+    """Parst ein optionales E-Mail->Resend-API-Key-Mapping als hashbares Tupel."""
+    if raw is None:
+        return ()
+
+    items: Iterable[tuple[Any, Any]]
+    if isinstance(raw, Mapping):
+        items = raw.items()
+    elif isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return ()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return ()
+            if not isinstance(parsed, Mapping):
+                return ()
+            items = parsed.items()
+        else:
+            pairs: list[tuple[str, str]] = []
+            for token in stripped.replace(";", ",").replace("\r", "\n").replace("\n", ",").split(","):
+                clean_token = token.strip()
+                if not clean_token or "=" not in clean_token:
+                    continue
+                k, v = clean_token.split("=", 1)
+                pairs.append((k, v))
+            items = pairs
+    else:
+        return ()
+
+    entries: dict[str, str] = {}
+    for k, v in items:
+        email = str(k).strip().lower()
+        api_key = str(v).strip()
+        if _is_valid_email_address(email) and api_key:
+            entries[email] = api_key
+    return tuple(entries.items())
+
+
 def _load_yaml_settings(yaml_path: Path) -> dict[str, Any]:
     if not yaml_path.exists():
         return {}
@@ -199,6 +241,7 @@ class AppSettings:
     allowed_google_emails: tuple[str, ...] = ()
     email_provider: str = "resend"
     resend_api_key: str = field(default="", repr=False)
+    resend_api_keys_by_email: tuple[tuple[str, str], ...] = field(default=(), repr=False)
     email_to: str = ""
     email_from: str = "YouTube Upload Bot <onboarding@resend.dev>"
     smtp_host: str = ""
@@ -220,6 +263,16 @@ class AppSettings:
     last_empty_notice_date: str = ""
     skipped_upload_dates: tuple[str, ...] = ()
     default_profiles: tuple[UploadProfile, ...] = field(default_factory=tuple)
+
+    def get_resend_api_key_for_email(self, email: str) -> str:
+        """Liefert den optional per Secret/Env pro E-Mail konfigurierten Resend API-Key."""
+        clean = (email or "").strip().lower()
+        if not clean:
+            return ""
+        for mapped_email, api_key in self.resend_api_keys_by_email:
+            if mapped_email == clean and api_key:
+                return api_key
+        return ""
 
     @property
     def has_google_client_configured(self) -> bool:
@@ -292,6 +345,13 @@ def load_app_settings(
     if raw_allowed_emails is None:
         raw_allowed_emails = yaml_data.get("allowed_google_emails")
 
+    env_resend_keys = os.getenv("RESEND_API_KEYS")
+    raw_resend_keys: Any = (
+        env_resend_keys.strip() if (env_resend_keys and env_resend_keys.strip()) else None
+    )
+    if raw_resend_keys is None:
+        raw_resend_keys = secrets_map.get("RESEND_API_KEYS")
+
     return AppSettings(
         google_client_id=_get_config_value("GOOGLE_CLIENT_ID", secrets_map),
         google_client_secret=_get_config_value("GOOGLE_CLIENT_SECRET", secrets_map),
@@ -312,6 +372,7 @@ def load_app_settings(
         allowed_google_emails=parse_allowed_google_emails(raw_allowed_emails),
         email_provider=_get_config_value("EMAIL_PROVIDER", secrets_map, "resend").lower(),
         resend_api_key=_get_config_value("RESEND_API_KEY", secrets_map),
+        resend_api_keys_by_email=parse_resend_api_keys(raw_resend_keys),
         email_to=_get_config_value("EMAIL_TO", secrets_map),
         email_from=_get_config_value(
             "EMAIL_FROM", secrets_map, "YouTube Upload Bot <onboarding@resend.dev>"

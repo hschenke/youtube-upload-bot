@@ -44,7 +44,7 @@ from src.security.token_expiry import (
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
 from src.ui.state import (
-    get_cached_has_resend_key,
+    get_cached_resend_key_status,
     invalidate_ai_brain_policy_cache,
     invalidate_app_cache,
     peek_cached_ai_brain_policy,
@@ -251,8 +251,12 @@ def _render_runtime_settings_section(
     connect_error: str = "",
     version_info: Any = None,
 ) -> None:
-    has_own_resend_key = get_cached_has_resend_key(repository, current_account.account_id)
-    has_global_resend_key = bool(settings.resend_api_key) and not has_own_resend_key
+    resend_key_status = get_cached_resend_key_status(
+        repository,
+        current_account.account_id,
+        settings,
+        account_email=current_account.email,
+    )
     resend_input_key = f"ytbot_resend_key_input_{current_account.account_id}"
 
     with st.container(border=True):
@@ -319,12 +323,25 @@ def _render_runtime_settings_section(
 
             st.divider()
             st.markdown("**📧 E-Mail (Resend)**")
-            if has_own_resend_key:
+            if resend_key_status == "own_db":
                 resend_placeholder = "Gespeichert — neu eingeben zum Ändern"
-            elif has_global_resend_key:
+            elif resend_key_status == "email_secret":
+                resend_placeholder = "Konto-Secret aktiv — eigenen Key eingeben zum Überschreiben"
+            elif resend_key_status == "global_secret":
                 resend_placeholder = "Standard-Key aktiv — eigenen Key eingeben zum Überschreiben"
             else:
                 resend_placeholder = "re_..."
+
+            if resend_key_status == "own_db_unreadable":
+                st.warning(
+                    "Gespeicherter Resend API-Key konnte nicht entschlüsselt werden "
+                    "(OAUTH_ENCRYPTION_KEY prüfen oder Key neu speichern)."
+                )
+            elif not settings.has_email_configured:
+                st.warning(
+                    f"Kein Resend API-Key für {current_account.email} hinterlegt – "
+                    "E-Mail-Benachrichtigungen sind derzeit inaktiv."
+                )
 
             c_key, c_test = st.columns([3.0, 1.2], vertical_alignment="bottom")
             resend_key_input = c_key.text_input(
@@ -384,7 +401,26 @@ def _render_runtime_settings_section(
                         remaining_in_queue=remaining_in_queue,
                     )
                 if ok:
-                    mail_status.success(msg)
+                    if clean_new_key:
+                        if settings.has_oauth_encryption_configured:
+                            repository.save_account_resend_api_key(
+                                current_account.account_id,
+                                clean_new_key,
+                                settings.oauth_encryption_key,
+                            )
+                            st.session_state.pop(resend_input_key, None)
+                            invalidate_app_cache()
+                            st.session_state[_SETTINGS_FLASH_KEY] = (
+                                "success",
+                                f"{msg} Resend API-Key wurde automatisch für {current_account.email} gespeichert.",
+                            )
+                            st.rerun()
+                        else:
+                            mail_status.warning(
+                                f"{msg} Hinweis: OAUTH_ENCRYPTION_KEY fehlt – Key konnte nicht dauerhaft gespeichert werden."
+                            )
+                    else:
+                        mail_status.success(msg)
                 else:
                     mail_status.error(msg)
             return

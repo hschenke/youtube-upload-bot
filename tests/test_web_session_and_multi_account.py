@@ -9,8 +9,9 @@ from urllib.parse import quote
 
 import pytest
 from src.config.constants import WEB_SESSION_COOKIE_PURPOSE
-from src.config.settings import load_app_settings
+from src.config.settings import load_app_settings, parse_resend_api_keys
 from src.domain.enums import RunStatus, TriggerSource
+from src.domain.exceptions import StorageError
 from src.domain.models import (
     DriveVideoFile,
     GoogleAccountRecord,
@@ -503,12 +504,78 @@ def test_per_account_encrypted_resend_key_and_automatic_account_email(
         assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_global_fallback"
         assert repo.load_runtime_settings(base, account_id=acc_a.account_id).resend_api_key == "re_alpha_specific_key"
 
+        # Konto trennen & neu verbinden erhält den eigenen verschlüsselten Resend-Key
         repo.save_account_resend_api_key(
             acc_b.account_id,
             "re_temp_key",
             base.oauth_encryption_key,
         )
         repo.delete_google_account(acc_b.account_id)
+        assert repo.has_account_resend_api_key(acc_b.account_id) is True
+        repo.upsert_google_account(acc_b, set_active=False)
+        assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_temp_key"
+        assert repo.load_runtime_settings(base, account_id=acc_a.account_id).resend_api_key == "re_alpha_specific_key"
+
+        # Explizites Löschen entfernt den Key gezielt
+        repo.delete_google_account(acc_b.account_id, delete_resend_key=True)
         assert repo.has_account_resend_api_key(acc_b.account_id) is False
+
+        # Leerer String löscht niemals einen gespeicherten Key
+        with pytest.raises(StorageError):
+            repo.save_account_resend_api_key(acc_a.account_id, "   ", base.oauth_encryption_key)
+        assert repo.load_runtime_settings(base, account_id=acc_a.account_id).resend_api_key == "re_alpha_specific_key"
+    finally:
+        repo.close()
+
+
+def test_resend_api_keys_env_mapping_priority_and_decryption_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert parse_resend_api_keys(
+        json.dumps({"Alpha@Example.com": "re_json_a", "invalid": "re_skip", "beta@example.com": "  "})
+    ) == (("alpha@example.com", "re_json_a"),)
+    assert parse_resend_api_keys(
+        "alpha@example.com=re_csv_a, beta@example.com=re_csv_b\nalpha@example.com=re_override_a"
+    ) == (("alpha@example.com", "re_override_a"), ("beta@example.com", "re_csv_b"))
+    assert parse_resend_api_keys({"Beta@Example.com": "re_dict_b"}) == (
+        ("beta@example.com", "re_dict_b"),
+    )
+
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "resend_mapping.db"))
+    enc_key_good = generate_encryption_key()
+    enc_key_wrong = generate_encryption_key()
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", enc_key_good)
+    monkeypatch.setenv("RESEND_API_KEY", "re_global_default")
+    monkeypatch.setenv("RESEND_API_KEYS", "beta@example.com=re_secret_beta")
+    monkeypatch.delenv("TURSO_URL", raising=False)
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    assert isinstance(hash(base), int)
+
+    repo = create_repository(base)
+    try:
+        acc_a, acc_b = _seed_two_accounts(repo)
+
+        # Priorität ohne DB-Key: RESEND_API_KEYS[email] > globaler RESEND_API_KEY
+        assert repo.get_account_resend_key_status(acc_a.account_id, base) == "global_secret"
+        assert repo.get_account_resend_key_status(acc_b.account_id, base) == "email_secret"
+        assert repo.load_runtime_settings(base, account_id=acc_a.account_id).resend_api_key == "re_global_default"
+        assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_secret_beta"
+
+        # Eigener DB-Key überschreibt RESEND_API_KEYS[email]
+        repo.save_account_resend_api_key(acc_b.account_id, "re_db_beta", enc_key_good)
+        assert repo.get_account_resend_key_status(acc_b.account_id, base) == "own_db"
+        assert repo.has_account_resend_api_key(acc_b.account_id, enc_key_good) is True
+        assert repo.load_runtime_settings(base, account_id=acc_b.account_id).resend_api_key == "re_db_beta"
+
+        # Bei falschem OAUTH_ENCRYPTION_KEY: Status own_db_unreadable + Fallback auf RESEND_API_KEYS[email]
+        monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", enc_key_wrong)
+        wrong_base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+        assert repo.has_account_resend_api_key(acc_b.account_id, enc_key_wrong) is False
+        assert repo.get_account_resend_key_status(acc_b.account_id, wrong_base) == "own_db_unreadable"
+        assert (
+            repo.load_runtime_settings(wrong_base, account_id=acc_b.account_id).resend_api_key
+            == "re_secret_beta"
+        )
     finally:
         repo.close()

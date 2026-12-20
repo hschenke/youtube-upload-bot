@@ -32,6 +32,7 @@ _APP_VERSION_CACHE_KEY = "ytbot_cached_app_version"
 _QUEUE_SNAPSHOT_CACHE_KEY = "ytbot_cached_queue_snapshot_map"
 _HISTORY_SNAPSHOT_CACHE_KEY = "ytbot_cached_history_snapshot_map"
 _RESEND_KEY_FLAG_CACHE_KEY = "ytbot_cached_resend_key_flags"
+_RESEND_KEY_STATUS_CACHE_KEY = "ytbot_cached_resend_key_status"
 _AI_BRAIN_POLICY_CACHE_KEY = "ytbot_cached_ai_brain_policy"
 _AI_BRAIN_VERSION_CACHE_KEY = "ytbot_cached_ai_brain_version_status"
 
@@ -89,6 +90,7 @@ def invalidate_app_cache() -> None:
         _QUEUE_SNAPSHOT_CACHE_KEY,
         _HISTORY_SNAPSHOT_CACHE_KEY,
         _RESEND_KEY_FLAG_CACHE_KEY,
+        _RESEND_KEY_STATUS_CACHE_KEY,
         _AI_BRAIN_POLICY_CACHE_KEY,
         _AI_BRAIN_VERSION_CACHE_KEY,
     ):
@@ -222,6 +224,38 @@ def get_cached_has_resend_key(repository: SqlBotRepository, account_id: str) -> 
     new_map[clean_acct] = (now_mono, has_key)
     st.session_state[_RESEND_KEY_FLAG_CACHE_KEY] = new_map
     return has_key
+
+
+def get_cached_resend_key_status(
+    repository: SqlBotRepository,
+    account_id: str,
+    base_settings: AppSettings,
+    *,
+    account_email: str = "",
+) -> str:
+    """Liefert gecacht die Quelle/Lesbarkeit des Resend API-Keys für ein Konto."""
+    clean_acct = (account_id or "").strip()
+    now_mono = time.monotonic()
+    cache_map = st.session_state.get(_RESEND_KEY_STATUS_CACHE_KEY)
+    if isinstance(cache_map, dict):
+        entry = cache_map.get(clean_acct)
+        if (
+            isinstance(entry, tuple)
+            and len(entry) == 2
+            and isinstance(entry[0], (int, float))
+            and (now_mono - float(entry[0])) < UI_DATA_CACHE_TTL_SECONDS
+        ):
+            return str(entry[1])
+
+    status = repository.get_account_resend_key_status(
+        clean_acct,
+        base_settings,
+        account_email=account_email,
+    )
+    new_map = dict(cache_map) if isinstance(cache_map, dict) else {}
+    new_map[clean_acct] = (now_mono, status)
+    st.session_state[_RESEND_KEY_STATUS_CACHE_KEY] = new_map
+    return status
 
 
 def peek_cached_ai_brain_policy() -> tuple[Any, str, str, bool]:

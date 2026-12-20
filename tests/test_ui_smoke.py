@@ -779,6 +779,104 @@ def test_settings_view_per_account_resend_keys_isolated_apptest(
     ui_app._get_shared_repository.clear()
 
 
+def test_settings_view_resend_test_email_autosaves_and_disconnect_preserves_key_apptest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "ui_resend_autosave.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    acc_a = GoogleAccountRecord(
+        account_id="acc_auto_a",
+        email="alpha@example.com",
+        display_name="Alpha",
+        youtube_channel_title="Kanal Alpha",
+        encrypted_refresh_token="enc_a",
+    )
+    acc_b = GoogleAccountRecord(
+        account_id="acc_auto_b",
+        email="beta@example.com",
+        display_name="Beta",
+        youtube_channel_title="Kanal Beta",
+        encrypted_refresh_token="enc_b",
+    )
+    try:
+        repo.upsert_google_account(acc_a, set_active=True)
+        repo.upsert_google_account(acc_b, set_active=False)
+    finally:
+        repo.close()
+
+    def _run_settings() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    # 1. Kein globaler Key -> Warnung sichtbar
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_settings)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_auto_a"
+    app.query_params["view"] = "settings"
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Kein Resend API-Key für alpha@example.com hinterlegt" in w.value for w in app.warning)
+
+    # 2. Erfolgreiche Test-E-Mail speichert den eingegebenen Key automatisch nur für acc_auto_a
+    def _fake_send_ok(self, **_kwargs):  # type: ignore[no-untyped-def]
+        return self._settings.resend_api_key == "re_alpha_verified", (
+            "Test-E-Mail erfolgreich gesendet."
+            if self._settings.resend_api_key == "re_alpha_verified"
+            else "Resend HTTP 401: Invalid API key"
+        )
+
+    monkeypatch.setattr(
+        "src.notifications.email_channel.EmailNotificationChannel.send_test_email",
+        _fake_send_ok,
+    )
+    key_input = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    key_input.set_value("re_alpha_verified")
+    test_btn = next(b for b in app.button if b.label == "📧 Test-E-Mail")
+    test_btn.click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("automatisch für alpha@example.com gespeichert" in s.value for s in app.success)
+
+    # 3. Fehlgeschlagene Test-E-Mail überschreibt den gespeicherten Key nicht
+    key_input_retry = next(ti for ti in app.text_input if ti.label == "Resend API-Key")
+    key_input_retry.set_value("re_bad_key")
+    test_btn_retry = next(b for b in app.button if b.label == "📧 Test-E-Mail")
+    test_btn_retry.click()
+    app.run(timeout=15)
+    assert not app.exception
+    assert any("Invalid API key" in e.value for e in app.error)
+
+    check_repo = create_repository(base)
+    try:
+        assert check_repo.load_runtime_settings(base, account_id="acc_auto_a").resend_api_key == "re_alpha_verified"
+        assert check_repo.load_runtime_settings(base, account_id="acc_auto_b").resend_api_key == ""
+
+        # 4. Trennen & Neuverbinden behält den Key
+        check_repo.delete_google_account("acc_auto_a")
+        check_repo.upsert_google_account(acc_a, set_active=True)
+        assert check_repo.load_runtime_settings(base, account_id="acc_auto_a").resend_api_key == "re_alpha_verified"
+    finally:
+        check_repo.close()
+
+    ui_app._get_shared_repository.clear()
+    app_after = AppTest.from_function(_run_settings)
+    app_after.session_state["ytbot_logged_in_account_id"] = "acc_auto_a"
+    app_after.query_params["view"] = "settings"
+    app_after.run(timeout=15)
+    assert not app_after.exception
+    key_input_after = next(ti for ti in app_after.text_input if ti.label == "Resend API-Key")
+    assert "Gespeichert" in (key_input_after.placeholder or "")
+    ui_app._get_shared_repository.clear()
+
+
 def test_ai_brain_version_status_session_cache_ttl(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 

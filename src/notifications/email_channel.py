@@ -169,7 +169,15 @@ class EmailNotificationChannel:
 
     def _send(self, subject: str, html_body: str) -> bool:
         raw_to = self._settings.email_to.strip()
-        if not raw_to or not self.is_configured():
+        if not raw_to:
+            logger.warning("E-Mail-Versand übersprungen: Keine Ziel-E-Mail-Adresse konfiguriert.")
+            return False
+        if not self.is_configured():
+            logger.warning(
+                "E-Mail-Versand an %s übersprungen: Kein %s-Zugang/API-Key konfiguriert.",
+                mask_email_for_log(raw_to),
+                self._settings.email_provider.upper(),
+            )
             return False
         try:
             recipient = validate_email_address(raw_to)
