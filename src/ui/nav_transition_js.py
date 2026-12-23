@@ -64,7 +64,7 @@ export default function(component) {
     }
     const topPx = state.lastTop !== null ? state.lastTop : 120;
     el.style.top = `${topPx}px`;
-    const main = document.querySelector('section[data-testid="stMain"]');
+    const main = document.querySelector('[data-testid="stMain"]');
     el.style.left = "0px";
     el.style.width = main && main.clientWidth > 0 ? `${main.clientWidth}px` : "100%";
   }

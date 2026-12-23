@@ -34,7 +34,7 @@ _APP_CSS = """
         display: none !important;
     }
 
-    section[data-testid="stMain"] {
+    [data-testid="stMain"] {
         scrollbar-gutter: stable;
     }
 

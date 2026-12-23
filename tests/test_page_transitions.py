@@ -66,6 +66,10 @@ def test_nav_transition_shell_metadata_skeleton_and_modern_css(
     assert "#ytbot-nav-transition-shell" in _APP_CSS
     assert ".ytbot-nav-bridge" in _APP_CSS
     assert "scrollbar-gutter: stable" in _APP_CSS
+    assert 'section[data-testid="stMain"]' not in _APP_CSS
+    assert 'section[data-testid="stMain"]' not in NAV_BRIDGE_JS
+    assert '[data-testid="stMain"]' in _APP_CSS
+    assert '[data-testid="stMain"]' in NAV_BRIDGE_JS
     assert '.st-key-ytbot_page_body [data-stale="true"]' in _APP_CSS
     assert '[data-testid="stMainBlockContainer"] [data-stale="true"]' not in _APP_CSS
     assert "@media (prefers-reduced-motion: no-preference)" in _APP_CSS
