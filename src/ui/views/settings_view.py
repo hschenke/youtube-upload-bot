@@ -391,16 +391,30 @@ def _render_runtime_settings_section(
                 mail_status.error("Kein Resend API-Key hinterlegt.")
             else:
                 with mail_status, st.spinner("Sende Test-E-Mail..."):
-                    remaining_in_queue = len(
-                        repository.list_videos(
-                            status=VideoQueueStatus.QUEUED,
-                            limit=1000,
+                    queued_videos = repository.list_videos(
+                        status=VideoQueueStatus.QUEUED,
+                        limit=1000,
+                        account_id=current_account.account_id,
+                    )
+                    remaining_in_queue = len(queued_videos)
+                    preview_thumb = next(
+                        (v.thumbnail_b64 for v in queued_videos if v.thumbnail_b64),
+                        None,
+                    )
+                    if not preview_thumb:
+                        uploaded_videos = repository.list_videos(
+                            status=VideoQueueStatus.UPLOADED,
+                            limit=5,
                             account_id=current_account.account_id,
                         )
-                    )
+                        preview_thumb = next(
+                            (v.thumbnail_b64 for v in uploaded_videos if v.thumbnail_b64),
+                            None,
+                        )
                     ok, msg = EmailNotificationChannel(test_settings).send_test_email(
                         channel_label=current_account.youtube_channel_title or "",
                         remaining_in_queue=remaining_in_queue,
+                        thumbnail_b64=preview_thumb,
                     )
                 if ok:
                     if clean_new_key:

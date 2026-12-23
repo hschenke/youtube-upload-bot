@@ -648,7 +648,11 @@ class UploadPipelineService:
                 counters.uploaded += 1
                 if counters.uploaded_video_ids is not None:
                     counters.uploaded_video_ids.append(upload_res.video_id)
-                self._notify_single_upload(upload_res, profile_name=effective_profile.name)
+                self._notify_single_upload(
+                    upload_res,
+                    profile_name=effective_profile.name,
+                    thumbnail_b64=refreshed.thumbnail_b64,
+                )
                 return "uploaded"
             except Exception as exc:
                 counters.failed += 1
@@ -729,7 +733,13 @@ class UploadPipelineService:
         channel = (acc.youtube_channel_title or "").strip()
         return f"{channel} ({acc.email})" if channel else acc.email
 
-    def _notify_single_upload(self, result: UploadResult, *, profile_name: str) -> None:
+    def _notify_single_upload(
+        self,
+        result: UploadResult,
+        *,
+        profile_name: str,
+        thumbnail_b64: str | None = None,
+    ) -> None:
         remaining = len(
             self._repo.list_videos(
                 status=VideoQueueStatus.QUEUED,
@@ -742,6 +752,7 @@ class UploadPipelineService:
             profile_name=profile_name,
             remaining_in_queue=remaining,
             channel_label=self._resolve_channel_label(),
+            thumbnail_b64=thumbnail_b64,
         )
 
     def _send_run_notifications(

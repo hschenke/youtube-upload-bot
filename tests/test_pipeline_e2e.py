@@ -132,11 +132,14 @@ class _FakeAI:
 class _FakeNotifier:
     def __init__(self) -> None:
         self.success_calls: int = 0
+        self.success_thumbnails: list[str | None] = []
         self.empty_calls: int = 0
         self.error_calls: int = 0
 
     def send_upload_success(self, result: UploadResult, **kwargs: object) -> bool:
         self.success_calls += 1
+        raw_thumb = kwargs.get("thumbnail_b64")
+        self.success_thumbnails.append(str(raw_thumb) if raw_thumb else None)
         return True
 
     def send_empty_queue_notice(self, profile_name: str, **kwargs: object) -> bool:
@@ -256,6 +259,7 @@ def test_full_pipeline_chronological_auto_shorts_and_unrestricted_landscape(
         assert done_landscape.youtube_url == "https://www.youtube.com/watch?v=yt_2"
         assert done_landscape.drive_trashed is True
         assert notifier.success_calls == 2
+        assert all(thumb is not None for thumb in notifier.success_thumbnails)
 
         # 5. Live-Run #3 -> Queue leer -> Benachrichtigung
         empty_run = service.run_scheduled_upload(dry_run=False)

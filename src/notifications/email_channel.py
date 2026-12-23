@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import smtplib
+from email.mime.image import MIMEImage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from typing import Any
 
 import requests
 
@@ -23,6 +25,7 @@ from src.notifications.email_renderer import (
     render_token_expiry_reminder_email,
     render_upload_success_email,
 )
+from src.notifications.inline_image import InlineEmailImage, build_inline_thumbnail
 from src.security.sanitization import mask_email_for_log, validate_email_address
 
 logger = logging.getLogger(__name__)
@@ -45,9 +48,11 @@ class EmailNotificationChannel:
         profile_name: str,
         remaining_in_queue: int,
         channel_label: str = "",
+        thumbnail_b64: str | None = None,
     ) -> bool:
         if not self._settings.notify_on_upload:
             return False
+        inline_img = build_inline_thumbnail(thumbnail_b64)
         dash_url = build_dashboard_history_url(self._settings.streamlit_app_url)
         html_body = render_upload_success_email(
             result,
@@ -55,8 +60,13 @@ class EmailNotificationChannel:
             remaining_in_queue=remaining_in_queue,
             dashboard_url=dash_url,
             channel_label=channel_label,
+            thumbnail_cid=inline_img.content_id if inline_img else "",
         )
-        return self._send(f"[Youtube Upload] {result.title[:70]}", html_body)
+        inline_images = (inline_img,) if inline_img else ()
+        subject = f"[Youtube Upload] {result.title[:70]}"
+        if inline_images:
+            return self._send(subject, html_body, inline_images=inline_images)
+        return self._send(subject, html_body)
 
     def send_empty_queue_notice(
         self,
@@ -132,6 +142,7 @@ class EmailNotificationChannel:
         *,
         channel_label: str = "",
         remaining_in_queue: int = 3,
+        thumbnail_b64: str | None = None,
     ) -> tuple[bool, str]:
         raw_to = override_recipient.strip() or self._settings.email_to.strip()
         if not raw_to:
@@ -144,6 +155,7 @@ class EmailNotificationChannel:
         if not self.is_configured():
             return False, "E-Mail-Provider ist nicht vollständig konfiguriert."
 
+        inline_img = build_inline_thumbnail(thumbnail_b64)
         sample_result = UploadResult(
             video_id="test_preview",
             youtube_url="https://www.youtube.com",
@@ -159,15 +171,26 @@ class EmailNotificationChannel:
             remaining_in_queue=remaining_in_queue,
             dashboard_url=dash_url,
             channel_label=channel_label,
+            thumbnail_cid=inline_img.content_id if inline_img else "",
         )
-        ok, detail = self._deliver_with_detail(
-            recipient, f"[Youtube Upload] {sample_result.title[:70]}", html_body
-        )
+        subject = f"[Youtube Upload] {sample_result.title[:70]}"
+        if inline_img:
+            ok, detail = self._deliver_with_detail(
+                recipient, subject, html_body, inline_images=(inline_img,)
+            )
+        else:
+            ok, detail = self._deliver_with_detail(recipient, subject, html_body)
         if ok:
             return True, f"Test-E-Mail erfolgreich an {recipient} gesendet."
         return False, detail or "E-Mail-Versand fehlgeschlagen – Zugangsdaten prüfen."
 
-    def _send(self, subject: str, html_body: str) -> bool:
+    def _send(
+        self,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
+    ) -> bool:
         raw_to = self._settings.email_to.strip()
         if not raw_to:
             logger.warning("E-Mail-Versand übersprungen: Keine Ziel-E-Mail-Adresse konfiguriert.")
@@ -184,17 +207,37 @@ class EmailNotificationChannel:
         except InputValidationError as exc:
             logger.warning("Ungültige EMAIL_TO Konfiguration: %s", exc)
             return False
-        return self._deliver(recipient, subject, html_body)
+        return self._deliver(recipient, subject, html_body, inline_images=inline_images)
 
-    def _deliver(self, recipient: str, subject: str, html_body: str) -> bool:
-        ok, _ = self._deliver_with_detail(recipient, subject, html_body)
+    def _deliver(
+        self,
+        recipient: str,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
+    ) -> bool:
+        ok, _ = self._deliver_with_detail(
+            recipient, subject, html_body, inline_images=inline_images
+        )
         return ok
 
-    def _deliver_with_detail(self, recipient: str, subject: str, html_body: str) -> tuple[bool, str]:
+    def _deliver_with_detail(
+        self,
+        recipient: str,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
+    ) -> tuple[bool, str]:
         if self._settings.email_provider == "smtp":
-            ok = self._send_via_smtp(recipient, subject, html_body)
+            ok = self._send_via_smtp(
+                recipient, subject, html_body, inline_images=inline_images
+            )
             return ok, "" if ok else "SMTP-Versand fehlgeschlagen."
-        return self._send_via_resend_with_detail(recipient, subject, html_body)
+        return self._send_via_resend_with_detail(
+            recipient, subject, html_body, inline_images=inline_images
+        )
 
     @staticmethod
     def _extract_resend_error_detail(resp: requests.Response) -> str:
@@ -207,14 +250,36 @@ class EmailNotificationChannel:
             return str(payload["message"])[:200]
         return f"HTTP {resp.status_code}"
 
-    def _send_via_resend(self, recipient: str, subject: str, html_body: str) -> bool:
-        ok, _ = self._send_via_resend_with_detail(recipient, subject, html_body)
+    def _send_via_resend(
+        self,
+        recipient: str,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
+    ) -> bool:
+        ok, _ = self._send_via_resend_with_detail(
+            recipient, subject, html_body, inline_images=inline_images
+        )
         return ok
 
     def _send_via_resend_with_detail(
-        self, recipient: str, subject: str, html_body: str
+        self,
+        recipient: str,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
     ) -> tuple[bool, str]:
         masked = mask_email_for_log(recipient)
+        payload: dict[str, Any] = {
+            "from": self._settings.email_from,
+            "to": [recipient],
+            "subject": subject,
+            "html": html_body,
+        }
+        if inline_images:
+            payload["attachments"] = [img.to_resend_attachment() for img in inline_images]
         try:
             resp = requests.post(
                 _RESEND_ENDPOINT,
@@ -222,12 +287,7 @@ class EmailNotificationChannel:
                     "Authorization": f"Bearer {self._settings.resend_api_key}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "from": self._settings.email_from,
-                    "to": [recipient],
-                    "subject": subject,
-                    "html": html_body,
-                },
+                json=payload,
                 timeout=EMAIL_HTTP_TIMEOUT_SECONDS,
             )
             if resp.status_code in {200, 201}:
@@ -241,13 +301,32 @@ class EmailNotificationChannel:
             logger.error("Netzwerkfehler beim Resend-Versand an %s: %s", masked, exc)
             return False, f"Netzwerkfehler bei Resend: {exc}"
 
-    def _send_via_smtp(self, recipient: str, subject: str, html_body: str) -> bool:
+    def _send_via_smtp(
+        self,
+        recipient: str,
+        subject: str,
+        html_body: str,
+        *,
+        inline_images: tuple[InlineEmailImage, ...] = (),
+    ) -> bool:
         masked = mask_email_for_log(recipient)
-        msg = MIMEMultipart("alternative")
+        alt_part = MIMEMultipart("alternative")
+        alt_part.attach(MIMEText(html_body, "html", "utf-8"))
+
+        if inline_images:
+            msg: MIMEMultipart = MIMEMultipart("related")
+            msg.attach(alt_part)
+            for img in inline_images:
+                mime_img = MIMEImage(img.raw_bytes, _subtype=img.subtype, name=img.filename)
+                mime_img.add_header("Content-ID", f"<{img.content_id}>")
+                mime_img.add_header("Content-Disposition", "inline", filename=img.filename)
+                msg.attach(mime_img)
+        else:
+            msg = alt_part
+
         msg["Subject"] = subject
         msg["From"] = self._settings.email_from
         msg["To"] = recipient
-        msg.attach(MIMEText(html_body, "html", "utf-8"))
 
         try:
             with smtplib.SMTP(
