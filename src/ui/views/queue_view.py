@@ -47,12 +47,14 @@ from src.ui.formatters import (
     format_status_badge,
     normalize_thumbnail_data_uri,
 )
+from src.ui.nav_transition import render_page_skeleton_html
 from src.ui.state import (
     get_cached_queue_snapshot,
     invalidate_app_cache,
     invalidate_history_cache,
     invalidate_queue_cache,
     invalidate_youtube_views_cache,
+    peek_cached_queue_snapshot,
 )
 from src.worker.pipeline import ImportSummary, UploadPipelineService, is_video_short
 from src.worker.schedule import (
@@ -833,11 +835,25 @@ def _render_queue_list_card(
     settings: AppSettings,
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
+    *,
+    base_settings: AppSettings | None = None,
 ) -> None:
-    queued, failed, skipped = get_cached_queue_snapshot(
-        repository,
-        current_account.account_id,
+    is_cold_remote = bool(
+        repository.is_remote
+        and peek_cached_queue_snapshot(repository, current_account.account_id) is None
     )
+    cold_slot = st.empty() if is_cold_remote else None
+    if cold_slot is not None:
+        cold_slot.markdown(render_page_skeleton_html("queue_list"), unsafe_allow_html=True)
+    try:
+        queued, failed, skipped = get_cached_queue_snapshot(
+            repository,
+            current_account.account_id,
+            base_settings=base_settings,
+        )
+    finally:
+        if cold_slot is not None:
+            cold_slot.empty()
     today_local = get_local_today_str(settings)
     active_skipped = parse_skipped_upload_dates(
         settings.skipped_upload_dates,
@@ -984,8 +1000,15 @@ def render_queue_view(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
     accounts: list[GoogleAccountRecord],
+    *,
+    base_settings: AppSettings | None = None,
 ) -> None:
     _render_flash_banner()
     _render_add_videos_card(settings, repository, current_account, accounts)
     _render_controls_card(settings, repository, current_account)
-    _render_queue_list_card(settings, repository, current_account)
+    _render_queue_list_card(
+        settings,
+        repository,
+        current_account,
+        base_settings=base_settings,
+    )

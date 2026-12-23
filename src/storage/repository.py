@@ -95,13 +95,23 @@ def infer_orientation(width: int | None, height: int | None) -> str | None:
 class SqlBotRepository:
     """Zentrales Repository für alle Persistenzoperationen (SQLite & Turso)."""
 
-    def __init__(self, executor: SqlExecutor) -> None:
+    def __init__(self, executor: SqlExecutor, *, initialize: bool = True) -> None:
         self._executor = executor
-        self._ensure_schema()
+        if initialize:
+            self._ensure_schema()
 
     @property
     def backend_name(self) -> str:
         return self._executor.backend_name
+
+    @property
+    def is_remote(self) -> bool:
+        return bool(getattr(self._executor, "is_remote", False))
+
+    @property
+    def cache_identity(self) -> str | None:
+        identity = getattr(self._executor, "cache_identity", None)
+        return identity if isinstance(identity, str) and identity else None
 
     def _ensure_schema(self) -> None:
         statements = [(stmt, ()) for stmt in SCHEMA_STATEMENTS]
@@ -1053,18 +1063,42 @@ class SqlBotRepository:
             return "global_secret"
         return "missing"
 
+    def load_ui_bootstrap_data(self) -> tuple[dict[str, str], list[GoogleAccountRecord]]:
+        """Lädt globale Settings und Google-Konten gebündelt in einem einzigen DB-Batch."""
+        results = self._executor.execute_batch(
+            [
+                ("SELECT key, value FROM app_settings", ()),
+                ("SELECT * FROM google_accounts ORDER BY is_active DESC, updated_at DESC", ()),
+            ]
+        )
+        settings_rows = results[0].rows if len(results) > 0 else []
+        account_rows = results[1].rows if len(results) > 1 else []
+        stored = {str(r["key"]): str(r["value"]) for r in settings_rows} if settings_rows else {}
+        accounts = [row_to_google_account(row) for row in account_rows]
+        return stored, accounts
+
     def load_runtime_settings(
         self,
         base: AppSettings,
         *,
         account_id: str | None = None,
+        stored_settings: Mapping[str, str] | None = None,
+        account_record: GoogleAccountRecord | None = None,
     ) -> AppSettings:
         """Lädt Laufzeiteinstellungen inkl. automatischer Konto-E-Mail und eigenem Resend-Key."""
-        res = self._executor.execute("SELECT key, value FROM app_settings")
-        stored = {str(r["key"]): str(r["value"]) for r in res.rows} if res.rows else {}
+        if stored_settings is not None:
+            stored = {str(k): str(v) for k, v in stored_settings.items()}
+        else:
+            res = self._executor.execute("SELECT key, value FROM app_settings")
+            stored = {str(r["key"]): str(r["value"]) for r in res.rows} if res.rows else {}
         clean_acct = (account_id or "").strip()
 
-        account_rec = self.get_google_account(clean_acct) if clean_acct else None
+        if account_record is not None:
+            account_rec: GoogleAccountRecord | None = account_record
+        elif clean_acct:
+            account_rec = self.get_google_account(clean_acct)
+        else:
+            account_rec = None
         resolved_email_to = (
             account_rec.email.strip()
             if (account_rec is not None and account_rec.email.strip())
@@ -1552,7 +1586,7 @@ class SqlBotRepository:
         )
 
 
-def create_repository(settings: AppSettings) -> SqlBotRepository:
+def create_repository(settings: AppSettings, *, initialize: bool = True) -> SqlBotRepository:
     """Erstellt ein Repository mit Turso (wenn konfiguriert) oder lokalem SQLite."""
     executor: SqlExecutor
     if settings.has_turso_configured:
@@ -1560,7 +1594,7 @@ def create_repository(settings: AppSettings) -> SqlBotRepository:
     else:
         executor = SqliteExecutor(settings.local_db_path)
 
-    repo = SqlBotRepository(executor)
-    if settings.default_profiles:
+    repo = SqlBotRepository(executor, initialize=initialize)
+    if initialize and settings.default_profiles:
         repo.seed_default_profiles(settings.default_profiles)
     return repo

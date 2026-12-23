@@ -46,7 +46,233 @@ _APP_CSS = """
         border-radius: var(--ytbot-radius);
         border-color: var(--ytbot-border);
         background: var(--ytbot-surface);
-        transition: border-color 180ms var(--ytbot-ease);
+        transition: border-color 180ms var(--ytbot-ease), box-shadow 180ms var(--ytbot-ease);
+    }
+
+    div[data-testid="stVerticalBlockBorderWrapper"]:hover {
+        border-color: var(--ytbot-border-strong);
+    }
+
+    /* Hide native Streamlit skeleton flashes and header anchors */
+    [data-testid="stSkeleton"],
+    [data-testid="stSkeletonElement"],
+    .stSkeleton,
+    [data-testid="stHeaderActionElements"],
+    .stMarkdown a.anchor-link,
+    a.header-anchor {
+        display: none !important;
+        visibility: hidden !important;
+        opacity: 0 !important;
+        pointer-events: none !important;
+    }
+
+    /* Anti-stale stability for in-page reruns */
+    [data-stale="true"],
+    [data-testid="stElementContainer"][data-stale="true"],
+    [data-testid="stVerticalBlockBorderWrapper"][data-stale="true"] {
+        opacity: 1 !important;
+        transition: none !important;
+        filter: none !important;
+    }
+
+    /* Cross-page streaming clean sweep: hide remnants of previous view */
+    html.ytbot-nav-streaming [data-testid="stMainBlockContainer"] [data-stale="true"] {
+        display: none !important;
+    }
+
+    /* Zero-height Components v2 nav bridge */
+    div[data-testid="stElementContainer"]:has(.ytbot-nav-bridge) {
+        display: none !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        height: 0 !important;
+    }
+
+    /* Instant text-first page transition shell & accessible semantic skeletons */
+    .ytbot-sk-status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+        border: 0;
+    }
+
+    #ytbot-nav-transition-shell {
+        position: fixed;
+        bottom: 0;
+        z-index: 45;
+        background: #0E1117;
+        overflow-y: auto;
+        pointer-events: auto;
+    }
+
+    #ytbot-nav-transition-shell[hidden] {
+        display: none !important;
+    }
+
+    .ytbot-nav-shell-inner {
+        padding: 0.75rem 0 2.5rem 0;
+        box-sizing: border-box;
+    }
+
+    .ytbot-nav-shell-heading {
+        font-size: 1.25rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1.25;
+        color: var(--ytbot-text);
+        margin: 0 0 0.25rem 0;
+    }
+
+    .ytbot-nav-shell-subtitle {
+        font-size: var(--ytbot-text-sm);
+        line-height: 1.4;
+        color: var(--ytbot-muted);
+        margin: 0 0 0.85rem 0;
+    }
+
+    .ytbot-sk-wrap[aria-busy="true"] {
+        --ytbot-sk-tone: #1E293B;
+        --ytbot-sk-tone: color-mix(in oklab, #1E293B 84%, #F8FAFC);
+        --ytbot-sk-hi: #334155;
+        --ytbot-sk-hi: color-mix(in oklab, #1E293B 66%, #F8FAFC);
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+        margin: 0.25rem 0 0.5rem 0;
+    }
+
+    .ytbot-sk-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+        padding: 0.95rem 1.05rem;
+        border-radius: var(--ytbot-radius);
+        background: var(--ytbot-surface);
+        border: 1px solid var(--ytbot-border);
+    }
+
+    .ytbot-sk-row {
+        display: flex;
+        align-items: center;
+        gap: 0.85rem;
+        padding: 0.65rem 0.85rem;
+        border-radius: 12px;
+        background: var(--ytbot-surface);
+        border: 1px solid var(--ytbot-border);
+    }
+
+    .ytbot-sk-col {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 0.45rem;
+        min-width: 0;
+    }
+
+    .ytbot-sk-btn-row {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 0.6rem;
+    }
+
+    .ytbot-sk-btn-row--2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .ytbot-sk-btn,
+    .ytbot-sk-thumb,
+    .ytbot-sk-line,
+    .ytbot-sk-table-head {
+        background-color: var(--ytbot-sk-tone);
+        border-radius: 8px;
+    }
+
+    .ytbot-sk-btn { height: 40px; width: 100%; }
+    .ytbot-sk-thumb { width: 96px; height: 60px; flex-shrink: 0; border-radius: 10px; }
+    .ytbot-sk-thumb--sm { width: 72px; height: 52px; }
+    .ytbot-sk-table-head { height: 34px; width: 100%; }
+    .ytbot-sk-line { height: 14px; width: 100%; border-radius: 6px; }
+    .ytbot-sk-line--mid { width: 72%; }
+    .ytbot-sk-line--short { width: 42%; }
+
+    /* Instant segmented-control active highlight swap */
+    .st-key-ytbot_nav_tabs button.ytbot-nav-pending-active {
+        background: var(--ytbot-accent-soft) !important;
+        border-color: rgba(255, 43, 78, 0.55) !important;
+        color: #FFFFFF !important;
+    }
+
+    .st-key-ytbot_nav_tabs button.ytbot-nav-pending-prev {
+        opacity: 0.68 !important;
+        background: transparent !important;
+    }
+
+    /* Defer off-screen rendering for long card/expander lists */
+    div[data-testid="stVerticalBlockBorderWrapper"]:nth-of-type(n + 5) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto none auto 116px;
+    }
+
+    div[data-testid="stExpander"]:nth-of-type(n + 6) {
+        content-visibility: auto;
+        contain-intrinsic-size: auto none auto 54px;
+    }
+
+    /* Login gate anti-flash for returning users with valid localStorage session */
+    @keyframes ytbotLoginReveal {
+        0%, 82% { opacity: 0; visibility: hidden; pointer-events: none; }
+        100% { opacity: 1; visibility: visible; pointer-events: auto; }
+    }
+
+    .st-key-ytbot_auth_login_gate {
+        animation: ytbotLoginReveal 0.65s ease-out forwards;
+    }
+
+    .st-key-ytbot_auth_login_gate[data-stale="true"],
+    [data-stale="true"] .st-key-ytbot_auth_login_gate {
+        display: none !important;
+        opacity: 0 !important;
+        visibility: hidden !important;
+    }
+
+    @keyframes ytbotSkShimmer {
+        from { background-position: 180% 0; }
+        to { background-position: -80% 0; }
+    }
+
+    @keyframes ytbotShellReveal {
+        from { opacity: 0.85; }
+        to { opacity: 1; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        #ytbot-nav-transition-shell:not([hidden]) {
+            animation: ytbotShellReveal 120ms ease-out;
+        }
+        .ytbot-sk-wrap[aria-busy="true"] :is(.ytbot-sk-btn, .ytbot-sk-thumb, .ytbot-sk-line, .ytbot-sk-table-head) {
+            background-image: linear-gradient(110deg, transparent 20%, var(--ytbot-sk-hi) 50%, transparent 80%);
+            background-size: 200% 100%;
+            background-attachment: fixed;
+            animation: ytbotSkShimmer 1.6s linear infinite;
+        }
+        html.ytbot-nav-streaming [data-testid="stMainBlockContainer"] {
+            animation: ytbotShellReveal 140ms ease-out;
+        }
+    }
+
+    @media (forced-colors: active) {
+        .ytbot-sk-wrap[aria-busy="true"] {
+            --ytbot-sk-tone: GrayText;
+            --ytbot-sk-hi: GrayText;
+        }
+        .ytbot-sk-wrap[aria-busy="true"] :is(.ytbot-sk-btn, .ytbot-sk-thumb, .ytbot-sk-line, .ytbot-sk-table-head) {
+            forced-color-adjust: none;
+        }
     }
 
     div[data-testid="stSubheader"] h3,
@@ -440,10 +666,12 @@ _APP_CSS = """
     }
 
     @media (max-width: 768px) {
-        .block-container {
-            padding-top: 3.35rem !important;
-            padding-left: 0.85rem;
-            padding-right: 0.85rem;
+        .block-container,
+        [data-testid="stMainBlockContainer"] {
+            padding-top: calc(3.35rem + env(safe-area-inset-top, 0px)) !important;
+            padding-bottom: 3.5rem !important;
+            padding-left: 0.85rem !important;
+            padding-right: 0.85rem !important;
         }
         .ytbot-brand {
             font-size: 1.08rem;
@@ -453,6 +681,25 @@ _APP_CSS = """
         .ytbot-hist-thumb-empty {
             width: 60px;
             height: 44px;
+        }
+        .ytbot-sk-btn-row {
+            grid-template-columns: 1fr;
+        }
+        .ytbot-sk-thumb {
+            width: 68px;
+            height: 48px;
+        }
+        .st-key-ytbot_nav_tabs {
+            overflow-x: auto !important;
+            scrollbar-width: none !important;
+        }
+        .st-key-ytbot_nav_tabs::-webkit-scrollbar {
+            display: none;
+        }
+        .st-key-ytbot_nav_tabs button {
+            white-space: nowrap !important;
+            font-size: 0.82rem !important;
+            padding: 0.35rem 0.55rem !important;
         }
         button,
         a[data-testid="stBaseButton-primary"],

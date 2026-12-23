@@ -24,14 +24,18 @@ from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
 from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
+from src.ui.nav_transition import render_nav_transition_bridge, render_page_marker
 from src.ui.state import (
     ensure_app_cache_version,
     get_cached_ai_brain_version_status,
+    get_cached_bootstrap_data,
     get_cached_google_accounts,
     get_cached_runtime_settings,
     invalidate_app_cache,
+    peek_cached_ai_brain_version_status,
 )
 from src.ui.styles import inject_global_styles
+from src.ui.swr_cache import render_swr_poller, trigger_background_page_warmup
 from src.ui.views.history_view import render_history_view
 from src.ui.views.queue_view import render_queue_view
 from src.ui.views.settings_view import render_settings_view
@@ -300,17 +304,26 @@ def _render_token_expiry_banner(
         pass
 
 
-def _resolve_ai_brain_version_status() -> AIBrainVersionInfo | None:
+def _resolve_ai_brain_version_status(cache_key: str | None = None) -> AIBrainVersionInfo | None:
     """Liest den gecachten AI-Brain-Versionsstatus nur bei konfiguriertem `AI_BRAIN_KEY`."""
     if not is_ai_brain_configured():
         return None
-    return get_cached_ai_brain_version_status(fetch_ai_brain_version_status)
+    return get_cached_ai_brain_version_status(
+        fetch_ai_brain_version_status,
+        cache_key=cache_key,
+    )
 
 
-def _render_ai_brain_version_warning(version_info: AIBrainVersionInfo | None) -> None:
+def _render_ai_brain_version_warning(
+    version_info: AIBrainVersionInfo | None,
+    slot: object | None = None,
+) -> None:
     """Zeigt bei veraltetem AI-Brain-Container einen vollbreiten Reboot-Hinweis."""
     if version_info is not None and version_info.warning:
-        st.warning(version_info.warning)
+        if slot is not None:
+            slot.warning(version_info.warning)  # type: ignore[attr-defined]
+        else:
+            st.warning(version_info.warning)
 
 
 def run_streamlit_app() -> None:
@@ -326,7 +339,16 @@ def run_streamlit_app() -> None:
     base_settings = load_app_settings()
     ensure_app_cache_version(__version__)
     repository = _resolve_fresh_repository(base_settings)
-    global_settings = get_cached_runtime_settings(base_settings, repository)
+    cache_key = repository.cache_identity
+    stored_settings, bootstrap_accounts = get_cached_bootstrap_data(
+        repository,
+        base_settings=base_settings,
+    )
+    global_settings = get_cached_runtime_settings(
+        base_settings,
+        repository,
+        stored_settings=stored_settings,
+    )
     _handle_google_oauth_callback(global_settings, repository)
 
     flash = st.session_state.pop(_OAUTH_FLASH_KEY, None)
@@ -342,31 +364,70 @@ def run_streamlit_app() -> None:
     current_account = enforce_google_authentication(global_settings, repository)
     flush_pending_cookie_sync()
 
-    accounts = get_cached_google_accounts(repository) or [current_account]
+    accounts = bootstrap_accounts or get_cached_google_accounts(repository) or [current_account]
     account_settings = get_cached_runtime_settings(
         base_settings,
         repository,
         account_id=current_account.account_id,
+        stored_settings=stored_settings,
+        account_record=current_account,
     )
 
     selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
     st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
-    version_info = _resolve_ai_brain_version_status()
+    active_view = _PAGE_TO_VIEW.get(selected_page, "queue")
+    render_nav_transition_bridge(active_view)
+    render_page_marker(active_view)
     _render_token_expiry_banner(global_settings, account_settings, current_account, accounts)
-    _render_ai_brain_version_warning(version_info)
+
+    ai_warning_slot = st.empty()
+    cached_version, version_hit = (
+        peek_cached_ai_brain_version_status(cache_key=cache_key)
+        if is_ai_brain_configured()
+        else (None, True)
+    )
+    if version_hit:
+        _render_ai_brain_version_warning(cached_version, slot=ai_warning_slot)
 
     if selected_page == "🎬 Queue":
-        render_queue_view(account_settings, repository, current_account, accounts)
+        render_queue_view(
+            account_settings,
+            repository,
+            current_account,
+            accounts,
+            base_settings=base_settings,
+        )
     elif selected_page == "📺 Historie":
         render_history_view(
             repository,
             current_account,
             tz_name=account_settings.schedule_timezone,
             settings=account_settings,
+            base_settings=base_settings,
         )
     elif selected_page == "🛠️ YT-Verwaltung":
         render_test_mode_view(account_settings, repository, current_account)
     else:
-        render_settings_view(account_settings, repository, current_account, accounts)
+        render_settings_view(
+            account_settings,
+            repository,
+            current_account,
+            accounts,
+            base_settings=base_settings,
+        )
 
+    # Text-first: AI-Brain-Versionsprüfung erst nach dem Hauptinhalt nachladen.
+    if not version_hit:
+        _render_ai_brain_version_warning(
+            _resolve_ai_brain_version_status(cache_key=cache_key),
+            slot=ai_warning_slot,
+        )
+
+    trigger_background_page_warmup(
+        base_settings,
+        cache_key,
+        current_account.account_id,
+        __version__,
+    )
+    render_swr_poller()
     sync_busy_overlay()

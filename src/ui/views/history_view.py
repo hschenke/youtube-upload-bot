@@ -24,13 +24,16 @@ from src.ui.formatters import (
     format_view_count,
     normalize_thumbnail_data_uri,
 )
+from src.ui.nav_transition import render_page_skeleton_html
 from src.ui.state import (
     get_cached_history_snapshot,
     invalidate_history_cache,
     invalidate_youtube_views_cache,
-    peek_cached_youtube_views,
+    peek_cached_history_snapshot,
+    peek_cached_youtube_views_swr,
     store_cached_youtube_views,
 )
+from src.ui.swr_cache import mark_swr_pending, trigger_youtube_views_revalidation
 
 logger = logging.getLogger(__name__)
 
@@ -80,20 +83,35 @@ def render_history_view(
     *,
     tz_name: str = DEFAULT_SCHEDULE_TIMEZONE,
     settings: AppSettings | None = None,
+    base_settings: AppSettings | None = None,
 ) -> None:
-    total_uploaded, uploaded, runs = get_cached_history_snapshot(
-        repository,
-        current_account.account_id,
+    is_cold_remote = bool(
+        repository.is_remote
+        and peek_cached_history_snapshot(repository, current_account.account_id) is None
     )
+    cold_slot = st.empty() if is_cold_remote else None
+    if cold_slot is not None:
+        cold_slot.markdown(render_page_skeleton_html("history"), unsafe_allow_html=True)
+    try:
+        total_uploaded, uploaded, runs = get_cached_history_snapshot(
+            repository,
+            current_account.account_id,
+            base_settings=base_settings,
+        )
+    finally:
+        if cold_slot is not None:
+            cold_slot.empty()
+
     video_ids = [
         item.youtube_video_id.strip()
         for item in uploaded
         if (item.youtube_video_id or "").strip()
     ]
-    cached_views, views_cache_hit = peek_cached_youtube_views(
+    cached_views, views_is_fresh, views_is_stale = peek_cached_youtube_views_swr(
         current_account.account_id,
         video_ids,
     )
+    views_cache_hit = views_is_fresh or views_is_stale
     view_slots: dict[str, list[Any]] = {}
 
     with st.container(border=True):
@@ -196,6 +214,15 @@ def render_history_view(
             st.dataframe(rows, width="stretch", hide_index=True)
 
     # Erst nach vollständigem Rendern beider Cards Aufrufzahlen nachladen (unterbricht Seitenwechsel nie).
+    if views_is_stale and video_ids and base_settings is not None:
+        if trigger_youtube_views_revalidation(
+            current_account.account_id,
+            video_ids,
+            base_settings,
+        ):
+            mark_swr_pending(f"views:{current_account.account_id}")
+        return
+
     if not views_cache_hit and video_ids:
         if settings is None:
             for slots in view_slots.values():

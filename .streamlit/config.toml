@@ -2,6 +2,9 @@
 headless = true
 maxUploadSize = 500
 
+[browser]
+gatherUsageStats = false
+
 [theme]
 base = "dark"
 primaryColor = "#FF0033"

@@ -31,6 +31,16 @@ class SqliteExecutor:
     def backend_name(self) -> str:
         return f"SQLite ({self._db_path.as_posix()})"
 
+    @property
+    def is_remote(self) -> bool:
+        return False
+
+    @property
+    def cache_identity(self) -> str | None:
+        if str(self._db_path) == ":memory:":
+            return None
+        return f"sqlite:{self._db_path.resolve()}"
+
     def execute(self, sql: str, params: Sequence[Any] = ()) -> StatementResult:
         with self._lock:
             try:

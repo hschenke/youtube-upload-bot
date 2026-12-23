@@ -92,6 +92,14 @@ class TursoExecutor:
     def backend_name(self) -> str:
         return "Turso Cloud (LibSQL)"
 
+    @property
+    def is_remote(self) -> bool:
+        return True
+
+    @property
+    def cache_identity(self) -> str | None:
+        return f"turso:{self._pipeline_url}"
+
     def execute(self, sql: str, params: Sequence[Any] = ()) -> StatementResult:
         return self.execute_batch([(sql, params)])[0]
 

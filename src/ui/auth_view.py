@@ -79,6 +79,7 @@ def enforce_google_authentication(
         clear_google_login_session(repository, settings=settings)
 
     just_logged_out = bool(st.session_state.pop(_JUST_LOGGED_OUT_KEY, False))
+    stored_token: str | None = None
     if not just_logged_out:
         raw_cookie = read_browser_session_cookie()
         if raw_cookie:
@@ -100,8 +101,13 @@ def enforce_google_authentication(
             else:
                 queue_cookie_delete()
 
+    gate_key = (
+        "ytbot_auth_login_gate"
+        if (not just_logged_out and stored_token is None)
+        else "ytbot_auth_login_ready"
+    )
     _, center_col, _ = st.columns([1, 2.2, 1])
-    with center_col, st.container(border=True):
+    with center_col, st.container(border=True, key=gate_key):
         st.subheader("🎬 YouTube-Upload-Bot")
 
         if not settings.has_google_client_configured or not settings.has_oauth_encryption_configured:

@@ -43,6 +43,7 @@ from src.security.token_expiry import (
 )
 from src.storage.repository import SqlBotRepository
 from src.ui.auth_view import clear_google_login_session
+from src.ui.nav_transition import render_page_skeleton_html
 from src.ui.state import (
     get_cached_resend_key_status,
     invalidate_ai_brain_policy_cache,
@@ -199,14 +200,15 @@ def _render_google_accounts_section(
             st.error(str(exc))
 
 
-def _fetch_ai_brain_policy() -> tuple[Any, str, str]:
+def _fetch_ai_brain_policy(*, cache_key: str | None = None) -> tuple[Any, str, str]:
     """Liest die AI-Brain-Policy mit sauberem Fehler-Fallback."""
     try:
         with ai_brain.connect(caller=AI_BRAIN_CALLER_NAME) as brain:
             register_app_profile_once(brain, caller=AI_BRAIN_CALLER_NAME, brain_module=ai_brain)
-            if not peek_cached_ai_brain_version_status()[1]:
+            if not peek_cached_ai_brain_version_status(cache_key=cache_key)[1]:
                 store_cached_ai_brain_version_status(
-                    resolve_version_info_from_brain(brain, brain_module=ai_brain)
+                    resolve_version_info_from_brain(brain, brain_module=ai_brain),
+                    cache_key=cache_key,
                 )
             policy = brain.get_app_policy()
             backend_name = str(getattr(brain, "backend_name", "") or "Cloud")
@@ -499,7 +501,10 @@ def render_settings_view(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
     accounts: list[GoogleAccountRecord],
+    *,
+    base_settings: AppSettings | None = None,
 ) -> None:
+    _ = base_settings
     flash = st.session_state.pop(_SETTINGS_FLASH_KEY, None)
     if isinstance(flash, tuple) and len(flash) == 2:
         level, msg = flash
@@ -509,6 +514,7 @@ def render_settings_view(
             st.error(msg)
     _render_google_accounts_section(settings, repository, current_account, accounts)
 
+    cache_key = repository.cache_identity
     ai_brain_available = (
         is_ai_brain_configured()
         and ai_brain is not None
@@ -519,12 +525,30 @@ def render_settings_view(
     backend_name = ""
     connect_error = ""
     if ai_brain_available:
-        policy, backend_name, connect_error, policy_hit = peek_cached_ai_brain_policy()
+        policy, backend_name, connect_error, policy_hit = peek_cached_ai_brain_policy(
+            cache_key=cache_key,
+        )
         if not policy_hit:
-            policy, backend_name, connect_error = _fetch_ai_brain_policy()
-            store_cached_ai_brain_policy(policy, backend_name, connect_error)
+            cold_slot = st.empty()
+            cold_slot.markdown(render_page_skeleton_html("settings"), unsafe_allow_html=True)
+            try:
+                policy, backend_name, connect_error = _fetch_ai_brain_policy(
+                    cache_key=cache_key,
+                )
+                store_cached_ai_brain_policy(
+                    policy,
+                    backend_name,
+                    connect_error,
+                    cache_key=cache_key,
+                )
+            finally:
+                cold_slot.empty()
 
-    version_info = peek_cached_ai_brain_version_status()[0] if ai_brain_available else None
+    version_info = (
+        peek_cached_ai_brain_version_status(cache_key=cache_key)[0]
+        if ai_brain_available
+        else None
+    )
 
     _render_runtime_settings_section(
         settings,
