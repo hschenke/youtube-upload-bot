@@ -373,48 +373,52 @@ def run_streamlit_app() -> None:
         account_record=current_account,
     )
 
-    selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
+    with st.container(key="ytbot_top_shell"):
+        selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
     st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
     active_view = _PAGE_TO_VIEW.get(selected_page, "queue")
     render_nav_transition_bridge(active_view)
-    render_page_marker(active_view)
-    _render_token_expiry_banner(global_settings, account_settings, current_account, accounts)
 
-    ai_warning_slot = st.empty()
-    cached_version, version_hit = (
-        peek_cached_ai_brain_version_status(cache_key=cache_key)
-        if is_ai_brain_configured()
-        else (None, True)
-    )
-    if version_hit:
-        _render_ai_brain_version_warning(cached_version, slot=ai_warning_slot)
+    with st.container(key="ytbot_page_body"):
+        _render_token_expiry_banner(global_settings, account_settings, current_account, accounts)
 
-    if selected_page == "🎬 Queue":
-        render_queue_view(
-            account_settings,
-            repository,
-            current_account,
-            accounts,
-            base_settings=base_settings,
+        ai_warning_slot = st.empty()
+        cached_version, version_hit = (
+            peek_cached_ai_brain_version_status(cache_key=cache_key)
+            if is_ai_brain_configured()
+            else (None, True)
         )
-    elif selected_page == "📺 Historie":
-        render_history_view(
-            repository,
-            current_account,
-            tz_name=account_settings.schedule_timezone,
-            settings=account_settings,
-            base_settings=base_settings,
-        )
-    elif selected_page == "🛠️ YT-Verwaltung":
-        render_test_mode_view(account_settings, repository, current_account)
-    else:
-        render_settings_view(
-            account_settings,
-            repository,
-            current_account,
-            accounts,
-            base_settings=base_settings,
-        )
+        if version_hit:
+            _render_ai_brain_version_warning(cached_version, slot=ai_warning_slot)
+
+        if selected_page == "🎬 Queue":
+            render_queue_view(
+                account_settings,
+                repository,
+                current_account,
+                accounts,
+                base_settings=base_settings,
+            )
+        elif selected_page == "📺 Historie":
+            render_history_view(
+                repository,
+                current_account,
+                tz_name=account_settings.schedule_timezone,
+                settings=account_settings,
+                base_settings=base_settings,
+            )
+        elif selected_page == "🛠️ YT-Verwaltung":
+            render_test_mode_view(account_settings, repository, current_account)
+        else:
+            render_settings_view(
+                account_settings,
+                repository,
+                current_account,
+                accounts,
+                base_settings=base_settings,
+            )
+
+        render_page_marker(active_view)
 
     # Text-first: AI-Brain-Versionsprüfung erst nach dem Hauptinhalt nachladen.
     if not version_hit:

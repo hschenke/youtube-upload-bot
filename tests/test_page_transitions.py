@@ -24,7 +24,18 @@ from src.ui.styles import _APP_CSS
 from streamlit.testing.v1 import AppTest
 
 
-def test_nav_transition_shell_metadata_skeleton_and_modern_css() -> None:
+def test_nav_transition_shell_metadata_skeleton_and_modern_css(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.ui import nav_transition
+
+    emitted_html: list[str] = []
+    monkeypatch.setattr(nav_transition.st, "html", lambda body: emitted_html.append(str(body)))
+    nav_transition.render_page_marker("queue")
+    assert emitted_html == [
+        '<span class="ytbot-page-marker ytbot-page-marker--queue" data-page="queue" hidden></span>'
+    ]
+
     view_keys = set(ui_app._PAGE_TO_VIEW.values())
     assert view_keys == set(PAGE_SHELL_META.keys())
     for view_key, meta in PAGE_SHELL_META.items():
@@ -44,6 +55,8 @@ def test_nav_transition_shell_metadata_skeleton_and_modern_css() -> None:
 
     assert "st-key-ytbot_nav_tabs" in NAV_BRIDGE_JS
     assert "ytbot-page-marker" in NAV_BRIDGE_JS
+    assert "ytbot-page-marker--" in NAV_BRIDGE_JS
+    assert "lastTop" in NAV_BRIDGE_JS
     assert "ytbot-nav-transition-shell" in NAV_BRIDGE_JS
     assert "ytbot-nav-streaming" in NAV_BRIDGE_JS
     assert "MutationObserver" in NAV_BRIDGE_JS
@@ -52,6 +65,9 @@ def test_nav_transition_shell_metadata_skeleton_and_modern_css() -> None:
 
     assert "#ytbot-nav-transition-shell" in _APP_CSS
     assert ".ytbot-nav-bridge" in _APP_CSS
+    assert "scrollbar-gutter: stable" in _APP_CSS
+    assert '.st-key-ytbot_page_body [data-stale="true"]' in _APP_CSS
+    assert '[data-testid="stMainBlockContainer"] [data-stale="true"]' not in _APP_CSS
     assert "@media (prefers-reduced-motion: no-preference)" in _APP_CSS
     assert "@media (forced-colors: active)" in _APP_CSS
     assert "forced-color-adjust: none" in _APP_CSS

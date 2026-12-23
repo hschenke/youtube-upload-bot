@@ -34,6 +34,10 @@ _APP_CSS = """
         display: none !important;
     }
 
+    section[data-testid="stMain"] {
+        scrollbar-gutter: stable;
+    }
+
     .block-container {
         max-width: 1080px;
         padding-top: 3.9rem !important;
@@ -75,8 +79,8 @@ _APP_CSS = """
         filter: none !important;
     }
 
-    /* Cross-page streaming clean sweep: hide remnants of previous view */
-    html.ytbot-nav-streaming [data-testid="stMainBlockContainer"] [data-stale="true"] {
+    /* Cross-page streaming clean sweep: hide remnants of previous view only below top nav */
+    html.ytbot-nav-streaming .st-key-ytbot_page_body [data-stale="true"] {
         display: none !important;
     }
 
@@ -115,7 +119,9 @@ _APP_CSS = """
     }
 
     .ytbot-nav-shell-inner {
-        padding: 0.75rem 0 2.5rem 0;
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0.75rem 1.5rem 2.5rem 1.5rem;
         box-sizing: border-box;
     }
 
@@ -260,7 +266,7 @@ _APP_CSS = """
             background-attachment: fixed;
             animation: ytbotSkShimmer 1.6s linear infinite;
         }
-        html.ytbot-nav-streaming [data-testid="stMainBlockContainer"] {
+        html.ytbot-nav-streaming .st-key-ytbot_page_body {
             animation: ytbotShellReveal 140ms ease-out;
         }
     }
@@ -672,6 +678,9 @@ _APP_CSS = """
             padding-bottom: 3.5rem !important;
             padding-left: 0.85rem !important;
             padding-right: 0.85rem !important;
+        }
+        .ytbot-nav-shell-inner {
+            padding: 0.6rem 0.85rem 2.5rem 0.85rem;
         }
         .ytbot-brand {
             font-size: 1.08rem;

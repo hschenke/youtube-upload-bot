@@ -127,7 +127,9 @@ def render_page_marker(view_key: str) -> None:
     """Emits a hidden page-identity marker used to dismiss the instant transition shell."""
     safe_key = html.escape(view_key, quote=True)
     with contextlib.suppress(TypeError):
-        st.html(f'<span class="ytbot-page-marker" data-page="{safe_key}" hidden></span>')
+        st.html(
+            f'<span class="ytbot-page-marker ytbot-page-marker--{safe_key}" data-page="{safe_key}" hidden></span>'
+        )
 
 
 def _build_bridge_payload(active_view: str) -> dict[str, Any]:

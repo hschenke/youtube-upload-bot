@@ -52,21 +52,21 @@ export default function(component) {
   }
   window.__ytbotNavBridgeBound = true;
 
-  const state = { target: null, startedAt: 0, timer: null, observer: null, lastStatus: "" };
+  const state = { target: null, startedAt: 0, timer: null, observer: null, lastStatus: "", lastTop: null };
 
   function positionShell(el) {
     const nav = document.querySelector(".st-key-ytbot_nav_tabs");
-    const block = document.querySelector('[data-testid="stMainBlockContainer"], .block-container');
-    const topPx = nav ? Math.max(0, Math.round(nav.getBoundingClientRect().bottom + 8)) : 120;
-    el.style.top = `${topPx}px`;
-    if (block) {
-      const r = block.getBoundingClientRect();
-      el.style.left = `${Math.max(0, Math.round(r.left))}px`;
-      el.style.width = `${Math.max(240, Math.round(r.width))}px`;
-    } else {
-      el.style.left = "0px";
-      el.style.width = "100vw";
+    if (nav) {
+      const navRect = nav.getBoundingClientRect();
+      if (navRect.height > 0 && navRect.bottom > 0) {
+        state.lastTop = Math.max(0, Math.round(navRect.bottom + 8));
+      }
     }
+    const topPx = state.lastTop !== null ? state.lastTop : 120;
+    el.style.top = `${topPx}px`;
+    const main = document.querySelector('section[data-testid="stMain"]');
+    el.style.left = "0px";
+    el.style.width = main && main.clientWidth > 0 ? `${main.clientWidth}px` : "100%";
   }
 
   function clearPendingButtons() {
@@ -104,7 +104,10 @@ export default function(component) {
     const nodes = document.querySelectorAll('[data-testid="stMainBlockContainer"] .ytbot-page-marker');
     for (let i = 0; i < nodes.length; i += 1) {
       const n = nodes[i];
-      if (n.getAttribute("data-page") === viewKey && !n.closest('[data-stale="true"]')) return true;
+      const matches =
+        n.getAttribute("data-page") === viewKey ||
+        n.classList.contains(`ytbot-page-marker--${viewKey}`);
+      if (matches && !n.closest('[data-stale="true"]')) return true;
     }
     return false;
   }
@@ -183,7 +186,10 @@ export default function(component) {
 
     if (state.observer) state.observer.disconnect();
     state.observer = new MutationObserver(checkCompletion);
-    const root = document.querySelector('[data-testid="stMainBlockContainer"]') || document.body;
+    const root =
+      document.querySelector(".st-key-ytbot_page_body") ||
+      document.querySelector('[data-testid="stMainBlockContainer"]') ||
+      document.body;
     state.observer.observe(root, {
       childList: true,
       subtree: true,
