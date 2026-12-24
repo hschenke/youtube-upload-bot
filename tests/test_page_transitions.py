@@ -221,3 +221,91 @@ def test_apptest_navigation_across_all_four_views(
         assert any(expected_sub in s.value for s in app.subheader)
 
     ui_app._get_shared_repository.clear()
+
+
+def test_apptest_account_switcher_in_place_without_key_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "switcher_smoke.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "client-123.apps.googleusercontent.com")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "client-secret-xyz")
+    monkeypatch.setenv("OAUTH_ENCRYPTION_KEY", generate_encryption_key())
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(base)
+    try:
+        acc_a = GoogleAccountRecord(
+            account_id="acc_a",
+            email="alpha@example.com",
+            display_name="Alpha User",
+            youtube_channel_title="Alpha Channel",
+            encrypted_refresh_token="enc_a",
+        )
+        acc_b = GoogleAccountRecord(
+            account_id="acc_b",
+            email="beta@example.com",
+            display_name="Beta User",
+            youtube_channel_title="Beta Channel",
+            encrypted_refresh_token="enc_b",
+        )
+        repo.upsert_google_account(acc_a, set_active=True)
+        repo.upsert_google_account(acc_b, set_active=False)
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_alpha_1",
+                filename="alpha_only_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=1024,
+                width=1080,
+                height=1920,
+                duration_seconds=12.0,
+            ),
+            account_id=acc_a.account_id,
+        )
+        repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_beta_1",
+                filename="beta_only_clip.mp4",
+                mime_type="video/mp4",
+                size_bytes=2048,
+                width=1080,
+                height=1920,
+                duration_seconds=15.0,
+            ),
+            account_id=acc_b.account_id,
+        )
+    finally:
+        repo.close()
+
+    def _run_app() -> None:
+        from src.ui.app import run_streamlit_app
+
+        run_streamlit_app()
+
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_app, default_timeout=20)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_a"
+    app.run()
+    assert not app.exception
+    assert app.selectbox(key="ytbot_account_switcher").value == "acc_a"
+    assert any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+
+    app.selectbox(key="ytbot_account_switcher").set_value("acc_b")
+    app.run()
+    assert not app.exception
+    assert app.session_state["ytbot_logged_in_account_id"] == "acc_b"
+    assert app.selectbox(key="ytbot_account_switcher").value == "acc_b"
+    assert any("beta_only_clip.mp4" in m.value for m in app.markdown)
+    assert not any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+
+    app.selectbox(key="ytbot_account_switcher").set_value("acc_a")
+    app.run()
+    assert not app.exception
+    assert app.session_state["ytbot_logged_in_account_id"] == "acc_a"
+    assert app.selectbox(key="ytbot_account_switcher").value == "acc_a"
+    assert any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+
+    ui_app._get_shared_repository.clear()

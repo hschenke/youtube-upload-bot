@@ -47,6 +47,8 @@ _JUST_LOGGED_OUT_KEY = "ytbot_just_logged_out"
 _OAUTH_FLASH_KEY = "ytbot_oauth_flash"
 _OAUTH_NEXT_VIEW_KEY = "ytbot_oauth_next_view"
 _LOGIN_AUTH_URL_KEY = "ytbot_login_auth_url"
+_ACCOUNT_SWITCHER_KEY = "ytbot_account_switcher"
+_LAST_SYNCED_ACCOUNT_KEY = "ytbot_last_synced_account_id"
 _NAV_STATE_KEY = "ytbot_nav_tabs"
 _LAST_NAV_PAGE_KEY = "ytbot_last_nav_page"
 _LAST_QUERY_VIEW_KEY = "ytbot_last_query_view"
@@ -173,7 +175,7 @@ def _render_top_shell(
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
     accounts: list[GoogleAccountRecord],
-) -> str:
+) -> tuple[str, GoogleAccountRecord]:
     col_brand, col_switcher, col_logout = st.columns(
         [1.8, 2.5, 0.9],
         vertical_alignment="center",
@@ -186,19 +188,22 @@ def _render_top_shell(
     account_ids = [acc.account_id for acc in accounts] or [current_account.account_id]
     account_map = {acc.account_id: acc for acc in accounts}
     account_map.setdefault(current_account.account_id, current_account)
-    current_idx = (
-        account_ids.index(current_account.account_id)
-        if current_account.account_id in account_ids
-        else 0
-    )
+
+    switcher_val = st.session_state.get(_ACCOUNT_SWITCHER_KEY)
+    last_synced = st.session_state.get(_LAST_SYNCED_ACCOUNT_KEY)
+    if (
+        switcher_val not in account_ids
+        or last_synced != current_account.account_id
+    ):
+        st.session_state[_ACCOUNT_SWITCHER_KEY] = current_account.account_id
+        st.session_state[_LAST_SYNCED_ACCOUNT_KEY] = current_account.account_id
 
     selected_account_id = col_switcher.selectbox(
         "Aktives Konto",
         options=account_ids,
-        index=current_idx,
         format_func=lambda aid: _format_account_option(account_map[aid]),
         label_visibility="collapsed",
-        key=f"ytbot_account_switcher_{current_account.account_id}",
+        key=_ACCOUNT_SWITCHER_KEY,
     )
     logout_clicked = col_logout.button(
         "🚪 Abmelden",
@@ -211,8 +216,11 @@ def _render_top_shell(
         invalidate_app_cache()
         st.rerun()
 
-    if selected_account_id != current_account.account_id:
+    active_account = current_account
+    if selected_account_id and selected_account_id != current_account.account_id:
+        active_account = account_map[selected_account_id]
         st.session_state[_LOGGED_IN_ACCOUNT_KEY] = selected_account_id
+        st.session_state[_LAST_SYNCED_ACCOUNT_KEY] = selected_account_id
         session_id = str(st.session_state.get(_WEB_SESSION_ID_KEY) or "").strip()
         if session_id:
             repository.update_web_session_account(session_id, selected_account_id)
@@ -220,8 +228,6 @@ def _render_top_shell(
         st.session_state.pop("ytbot_queue_picker_session", None)
         st.session_state.pop("ytbot_queue_confirm_clear_all", None)
         st.session_state.pop("ytbot_test_mode_state", None)
-        invalidate_app_cache()
-        st.rerun()
 
     _resolve_initial_nav_page()
     selected_page = st.segmented_control(
@@ -238,7 +244,7 @@ def _render_top_shell(
     if str(st.query_params.get("view", "")).strip().lower() != desired_view:
         st.query_params["view"] = desired_view
     st.session_state[_LAST_QUERY_VIEW_KEY] = desired_view
-    return resolved_page
+    return resolved_page, active_account
 
 
 def _render_token_expiry_banner(
@@ -365,6 +371,13 @@ def run_streamlit_app() -> None:
     flush_pending_cookie_sync()
 
     accounts = bootstrap_accounts or get_cached_google_accounts(repository) or [current_account]
+    with st.container(key="ytbot_top_shell"):
+        selected_page, current_account = _render_top_shell(
+            global_settings,
+            repository,
+            current_account,
+            accounts,
+        )
     account_settings = get_cached_runtime_settings(
         base_settings,
         repository,
@@ -372,9 +385,6 @@ def run_streamlit_app() -> None:
         stored_settings=stored_settings,
         account_record=current_account,
     )
-
-    with st.container(key="ytbot_top_shell"):
-        selected_page = _render_top_shell(global_settings, repository, current_account, accounts)
     st.session_state[_LAST_NAV_PAGE_KEY] = selected_page
     active_view = _PAGE_TO_VIEW.get(selected_page, "queue")
     render_nav_transition_bridge(active_view)
