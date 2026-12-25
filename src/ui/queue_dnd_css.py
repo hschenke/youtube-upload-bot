@@ -229,9 +229,9 @@ QUEUE_DND_CSS = """
 }
 
 .ytq-badge--next {
-    background: rgba(255, 43, 78, 0.18);
-    border-color: rgba(255, 43, 78, 0.55);
-    color: #FF8FA3;
+    background: rgba(148, 163, 184, 0.14);
+    border-color: rgba(148, 163, 184, 0.25);
+    color: #CBD5E1;
 }
 
 .ytq-filename {
@@ -273,6 +273,18 @@ QUEUE_DND_CSS = """
 .ytq-schedule--paused {
     color: #94A3B8;
     font-weight: 500;
+}
+
+.ytq-schedule--today {
+    background: rgba(255, 43, 78, 0.14);
+    border-color: rgba(255, 43, 78, 0.34);
+    color: #FECDD3;
+}
+
+.ytq-schedule--tomorrow {
+    background: rgba(250, 204, 21, 0.13);
+    border-color: rgba(250, 204, 21, 0.30);
+    color: #FEF08A;
 }
 
 .ytq-timer {
@@ -335,6 +347,24 @@ QUEUE_DND_CSS = """
     background: rgba(255, 43, 78, 0.16);
     border-color: rgba(255, 43, 78, 0.48);
     color: #FF8FA3;
+}
+
+.ytq-confirm-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ytq-btn--danger-confirm {
+    background: rgba(255, 43, 78, 0.22);
+    border-color: rgba(255, 43, 78, 0.55);
+    color: #FECDD3;
+}
+
+.ytq-btn--danger-confirm:hover {
+    background: rgba(255, 43, 78, 0.34);
+    border-color: rgba(255, 43, 78, 0.78);
+    color: #FFFFFF;
 }
 
 @media (hover: none) and (pointer: coarse) {

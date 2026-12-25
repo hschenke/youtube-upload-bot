@@ -72,6 +72,7 @@ _SOURCE_OPTIONS = (_SOURCE_LOCAL, _SOURCE_GOOGLE_PHOTOS)
 _QUEUE_FLASH_KEY = "ytbot_queue_flash"
 _PC_UPLOADER_NONCE_KEY = "ytbot_pc_uploader_nonce"
 _CLEAR_ALL_CONFIRM_KEY = "ytbot_queue_confirm_clear_all"
+_DELETE_INACTIVE_CONFIRM_KEY = "ytbot_queue_confirm_delete_inactive"
 _LOCAL_BATCH_WARN_BYTES = 500 * 1024 * 1024
 
 
@@ -516,9 +517,8 @@ def _render_add_videos_card(
     current_account: GoogleAccountRecord,
     accounts: list[GoogleAccountRecord],
 ) -> None:
-    with st.container(border=True):
-        st.subheader("➕ Videos hinzufügen")
-
+    picker_active = _read_active_picker_state(current_account) is not None
+    with st.expander("➕ Videos hinzufügen", expanded=picker_active):
         if st.session_state.get(_QUEUE_SOURCE_KEY) not in _SOURCE_OPTIONS:
             st.session_state[_QUEUE_SOURCE_KEY] = _SOURCE_LOCAL
 
@@ -544,9 +544,7 @@ def _render_controls_card(
     *,
     status_area: Any = None,
 ) -> None:
-    with st.container(border=True):
-        st.subheader("⏱️ Upload & Steuerung")
-
+    with st.expander("⏱️ Upload & Steuerung", expanded=False):
         today_local = get_local_today_str(settings)
         if settings.auto_upload_enabled:
             is_done_today = settings.last_auto_upload_date == today_local
@@ -895,11 +893,11 @@ def _render_queue_list_card(
 
     inactive = [*failed, *skipped]
     if not inactive:
+        st.session_state.pop(_DELETE_INACTIVE_CONFIRM_KEY, None)
         return
 
     with st.expander(f"Übersprungene & fehlgeschlagene Videos ({len(inactive)})"):
         requeue_target: VideoQueueItem | None = None
-        delete_inactive_target: VideoQueueItem | None = None
         for item in inactive:
             c1, c2, c3 = st.columns([3.0, 1.3, 0.7], vertical_alignment="center")
             hint = f" — `{item.error_message}`" if item.error_message else ""
@@ -910,10 +908,55 @@ def _render_queue_list_card(
             if c2.button("🔁 Requeue", key=f"q_req_{item.id}", width="stretch"):
                 requeue_target = item
             if c3.button("🗑️", key=f"q_idel_{item.id}", help="Löschen", width="stretch"):
-                delete_inactive_target = item
+                st.session_state[_DELETE_INACTIVE_CONFIRM_KEY] = item.id
+                st.rerun()
+
+        pending_del_id = st.session_state.get(_DELETE_INACTIVE_CONFIRM_KEY)
+        pending_item = (
+            next((v for v in inactive if v.id == pending_del_id), None)
+            if pending_del_id
+            else None
+        )
+        if pending_del_id and pending_item is None:
+            st.session_state.pop(_DELETE_INACTIVE_CONFIRM_KEY, None)
 
         inactive_status = st.container()
+        if pending_item is not None:
+            with st.container(border=True):
+                st.warning(f"⚠️ '{pending_item.filename}' wirklich löschen?")
+                col_confirm, col_cancel = st.columns(2, vertical_alignment="center")
+                confirm_del = col_confirm.button(
+                    "✅ Ja, löschen",
+                    type="primary",
+                    key=f"q_idel_confirm_{pending_item.id}",
+                    width="stretch",
+                )
+                cancel_del = col_cancel.button(
+                    "✖️ Abbrechen",
+                    key=f"q_idel_cancel_{pending_item.id}",
+                    width="stretch",
+                )
+                del_status = st.container()
+                if cancel_del:
+                    st.session_state.pop(_DELETE_INACTIVE_CONFIRM_KEY, None)
+                    st.rerun()
+                elif confirm_del:
+                    with del_status, st.spinner(f"Lösche '{pending_item.filename}'..."):
+                        deleted = UploadPipelineService(
+                            settings,
+                            repository,
+                            account_id=current_account.account_id,
+                        ).delete_queued_video(pending_item.id)
+                    st.session_state.pop(_DELETE_INACTIVE_CONFIRM_KEY, None)
+                    if deleted:
+                        invalidate_queue_cache(current_account.account_id)
+                        _set_flash("info", f"'{pending_item.filename}' gelöscht.")
+                        st.rerun()
+                    else:
+                        del_status.error("Video konnte nicht gelöscht werden.")
+
         if requeue_target is not None:
+            st.session_state.pop(_DELETE_INACTIVE_CONFIRM_KEY, None)
             repository.update_video_status(
                 requeue_target.id,
                 VideoQueueStatus.QUEUED,
@@ -922,19 +965,8 @@ def _render_queue_list_card(
             invalidate_queue_cache(current_account.account_id)
             _set_flash("success", f"'{requeue_target.filename}' wieder in Queue.")
             st.rerun()
-        elif delete_inactive_target is not None:
-            with inactive_status, st.spinner(f"Lösche '{delete_inactive_target.filename}'..."):
-                deleted = UploadPipelineService(
-                    settings,
-                    repository,
-                    account_id=current_account.account_id,
-                ).delete_queued_video(delete_inactive_target.id)
-            if deleted:
-                invalidate_queue_cache(current_account.account_id)
-                _set_flash("info", f"'{delete_inactive_target.filename}' gelöscht.")
-                st.rerun()
-            else:
-                inactive_status.error("Video konnte nicht gelöscht werden.")
+            return
+        _ = inactive_status
 
 
 def render_queue_view(
@@ -946,17 +978,8 @@ def render_queue_view(
     base_settings: AppSettings | None = None,
 ) -> None:
     _render_flash_banner()
-    col_add, col_ctrl = st.columns([1.15, 1.0], gap="medium", vertical_alignment="top")
-    action_status_area = st.container()
-    with col_add:
-        _render_add_videos_card(settings, repository, current_account, accounts)
-    with col_ctrl:
-        _render_controls_card(
-            settings,
-            repository,
-            current_account,
-            status_area=action_status_area,
-        )
+    _render_add_videos_card(settings, repository, current_account, accounts)
+    _render_controls_card(settings, repository, current_account)
     _render_queue_list_card(
         settings,
         repository,

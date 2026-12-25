@@ -338,6 +338,11 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.run(timeout=15)
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
+    expander_map = {ex.label: ex for ex in app.expander}
+    assert "➕ Videos hinzufügen" in expander_map
+    assert "⏱️ Upload & Steuerung" in expander_map
+    assert expander_map["➕ Videos hinzufügen"].proto.expanded is False
+    assert expander_map["⏱️ Upload & Steuerung"].proto.expanded is False
     assert not any("Öffnen" in b.label for b in app.button)
     assert not any(b.label in {"⬆️", "⬇️"} for b in app.button)
     assert any("Ziehen zum Sortieren" in md.value for md in app.markdown)
@@ -1245,12 +1250,53 @@ def test_consume_pending_queue_reorder_and_dnd_js_mechanics(
 ) -> None:
     from types import SimpleNamespace
 
+    from src.config.settings import load_app_settings
+    from src.domain.models import VideoQueueItem
+    from src.ui.queue_dnd_css import QUEUE_DND_CSS
     from src.ui.queue_dnd_js import QUEUE_DND_JS
 
     assert "findScrollContainer" in QUEUE_DND_JS
     assert "ytq-card--floating" in QUEUE_DND_JS
     assert "ytq-card--placeholder" in QUEUE_DND_JS
     assert "ytq-saving" not in QUEUE_DND_JS
+    assert "ytq-schedule--today" in QUEUE_DND_JS
+    assert "ytq-schedule--tomorrow" in QUEUE_DND_JS
+    assert "ytq-confirm-group" in QUEUE_DND_JS
+    assert "openDeleteConfirm" in QUEUE_DND_JS
+
+    assert ".ytq-schedule--today" in QUEUE_DND_CSS
+    assert ".ytq-schedule--tomorrow" in QUEUE_DND_CSS
+    assert ".ytq-confirm-group" in QUEUE_DND_CSS
+    badge_next_block = QUEUE_DND_CSS.split(".ytq-badge--next {", 1)[1].split("}", 1)[0]
+    assert "#FF8FA3" not in badge_next_block
+    assert "255, 43, 78" not in badge_next_block
+
+    base = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    berlin = ZoneInfo("Europe/Berlin")
+    now_local = datetime.now(berlin).replace(hour=16, minute=0, second=0, microsecond=0)
+    sample_videos = [
+        VideoQueueItem(
+            id=f"vid_{i}",
+            drive_file_id=f"drv_{i}",
+            filename=f"clip_{i}.mp4",
+            mime_type="video/mp4",
+            size_bytes=1024,
+            width=1080,
+            height=1920,
+            duration_seconds=12.0,
+            status=VideoQueueStatus.QUEUED,
+        )
+        for i in range(3)
+    ]
+    sample_dts = [now_local, now_local + timedelta(days=1), now_local + timedelta(days=2)]
+    payloads = queue_dnd.build_queue_card_payloads(sample_videos, sample_dts, base)
+    assert [p["uploadUrgency"] for p in payloads] == ["today", "tomorrow", ""]
+
+    from dataclasses import replace
+
+    paused = replace(base, auto_upload_enabled=False)
+    paused_payloads = queue_dnd.build_queue_card_payloads(sample_videos, sample_dts, paused)
+    assert [p["uploadUrgency"] for p in paused_payloads] == ["", "", ""]
 
     fake_session: dict[str, object] = {}
     monkeypatch.setattr(queue_dnd, "st", SimpleNamespace(session_state=fake_session))

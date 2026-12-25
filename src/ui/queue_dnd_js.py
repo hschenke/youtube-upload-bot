@@ -220,11 +220,20 @@ function triggerBusyOverlay() {
   } catch (_) {}
 }
 
-function renderScheduleIntoElement(schedEl, slot, autoUploadEnabled) {
+function renderScheduleIntoElement(schedEl, slot, autoUploadEnabled, isNext) {
   if (!schedEl) return;
   schedEl.textContent = "";
   if (autoUploadEnabled && slot) {
-    schedEl.className = "ytq-schedule";
+    let urgency = String(slot.uploadUrgency || "");
+    if (!urgency) {
+      const baseText = String(slot.uploadBase || "");
+      if (baseText.indexOf("Heute") === 0) urgency = "today";
+      else if (baseText.indexOf("Morgen") === 0) urgency = "tomorrow";
+    }
+    let schedCls = "ytq-schedule";
+    if (isNext && urgency === "today") schedCls += " ytq-schedule--today";
+    else if (isNext && urgency === "tomorrow") schedCls += " ytq-schedule--tomorrow";
+    schedEl.className = schedCls;
     const schedLabel = document.createElement("span");
     schedLabel.textContent = "Up: " + String(slot.uploadBase || "");
     schedEl.appendChild(schedLabel);
@@ -241,6 +250,72 @@ function renderScheduleIntoElement(schedEl, slot, autoUploadEnabled) {
   }
 }
 
+function clearDeleteConfirm(root) {
+  if (!root) return;
+  if (root.__ytqConfirmTimeout) {
+    window.clearTimeout(root.__ytqConfirmTimeout);
+    root.__ytqConfirmTimeout = null;
+  }
+  const activeCards = root.querySelectorAll('.ytq-card[data-confirm-delete="1"]');
+  for (let i = 0; i < activeCards.length; i += 1) {
+    const c = activeCards[i];
+    c.removeAttribute("data-confirm-delete");
+    const grp = c.querySelector(".ytq-confirm-group");
+    if (grp) grp.remove();
+    const skipBtn = c.querySelector(".ytq-btn--skip");
+    if (skipBtn) skipBtn.hidden = false;
+    const delBtn = c.querySelector(".ytq-btn--danger");
+    if (delBtn) delBtn.hidden = false;
+  }
+}
+
+function openDeleteConfirm(root, card) {
+  if (!root || !card) return;
+  clearDeleteConfirm(root);
+  const actions = card.querySelector(".ytq-actions");
+  if (!actions) return;
+
+  card.setAttribute("data-confirm-delete", "1");
+  const skipBtn = actions.querySelector(".ytq-btn--skip");
+  if (skipBtn) skipBtn.hidden = true;
+  const delBtn = actions.querySelector(".ytq-btn--danger");
+  if (delBtn) delBtn.hidden = true;
+
+  const nameEl = card.querySelector(".ytq-filename");
+  const filename = nameEl ? String(nameEl.textContent || "") : "";
+  const group = document.createElement("div");
+  group.className = "ytq-confirm-group";
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.type = "button";
+  confirmBtn.className = "ytq-btn ytq-btn--danger-confirm";
+  confirmBtn.textContent = "Ja, löschen";
+  confirmBtn.setAttribute("aria-label", "Löschen bestätigen: " + filename);
+  confirmBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const emit = root.__ytqEmitAction;
+    clearDeleteConfirm(root);
+    if (typeof emit !== "function") return;
+    triggerBusyOverlay();
+    emit({ type: "delete", videoId: String(card.getAttribute("data-video-id") || "") });
+  });
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "ytq-btn ytq-btn--icon ytq-btn--cancel";
+  cancelBtn.textContent = "✕";
+  cancelBtn.title = "Abbrechen";
+  cancelBtn.setAttribute("aria-label", "Löschen abbrechen");
+  cancelBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    clearDeleteConfirm(root);
+  });
+
+  group.appendChild(confirmBtn);
+  group.appendChild(cancelBtn);
+  actions.appendChild(group);
+}
+
 function ensureSkipButton(card, shouldShow) {
   const actions = card.querySelector(".ytq-actions");
   if (!actions) return;
@@ -250,6 +325,9 @@ function ensureSkipButton(card, shouldShow) {
     skipBtn.type = "button";
     skipBtn.className = "ytq-btn ytq-btn--skip";
     skipBtn.title = "Diesen Tag überspringen";
+    if (card.getAttribute("data-confirm-delete") === "1") {
+      skipBtn.hidden = true;
+    }
     skipBtn.appendChild(makeSkipIcon());
     const skipLbl = document.createElement("span");
     skipLbl.textContent = "Tag überspringen";
@@ -272,10 +350,10 @@ function ensureSkipButton(card, shouldShow) {
   }
 }
 
-function applySlotScheduleToCard(card, slot, autoUploadEnabled) {
+function applySlotScheduleToCard(card, slot, autoUploadEnabled, isNext) {
   const dateIso = slot && slot.schedDateIso ? String(slot.schedDateIso) : "";
   card.setAttribute("data-sched-date-iso", dateIso);
-  renderScheduleIntoElement(card.querySelector(".ytq-schedule"), slot, autoUploadEnabled);
+  renderScheduleIntoElement(card.querySelector(".ytq-schedule"), slot, autoUploadEnabled, isNext);
   ensureSkipButton(card, Boolean(autoUploadEnabled && dateIso));
 }
 
@@ -284,7 +362,7 @@ function applySlotSchedules(root) {
   const autoUploadEnabled = Boolean(root.__ytqAutoUploadEnabled);
   const cards = getCards(root);
   for (let i = 0; i < cards.length; i += 1) {
-    applySlotScheduleToCard(cards[i], slots[i] || null, autoUploadEnabled);
+    applySlotScheduleToCard(cards[i], slots[i] || null, autoUploadEnabled, i === 0);
   }
   refreshCountdowns(root);
 }
@@ -383,7 +461,7 @@ function updateCardElement(card, item, position, autoUploadEnabled) {
   const delBtn = card.querySelector(".ytq-btn--danger");
   if (delBtn) delBtn.setAttribute("aria-label", "Video löschen: " + filename);
 
-  applySlotScheduleToCard(card, item, autoUploadEnabled);
+  applySlotScheduleToCard(card, item, autoUploadEnabled, isNext);
 }
 
 function buildCard(item, position, autoUploadEnabled) {
@@ -425,7 +503,7 @@ function buildCard(item, position, autoUploadEnabled) {
   info.appendChild(meta);
 
   const sched = document.createElement("div");
-  renderScheduleIntoElement(sched, item, autoUploadEnabled);
+  renderScheduleIntoElement(sched, item, autoUploadEnabled, position === 1);
   info.appendChild(sched);
   card.appendChild(info);
 
@@ -440,10 +518,7 @@ function buildCard(item, position, autoUploadEnabled) {
   delBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     const root = card.parentElement;
-    const emit = root && root.__ytqEmitAction;
-    if (typeof emit !== "function") return;
-    triggerBusyOverlay();
-    emit({ type: "delete", videoId: String(card.getAttribute("data-video-id") || "") });
+    openDeleteConfirm(root, card);
   });
   actions.appendChild(delBtn);
   card.appendChild(actions);
@@ -561,6 +636,7 @@ function attachPointerDrag(root, card) {
 
     const beginDrag = (moveEv) => {
       begun = true;
+      clearDeleteConfirm(root);
       const cardRect = card.getBoundingClientRect();
       const rootRect = root.getBoundingClientRect();
       const ghost = card.cloneNode(true);
@@ -713,6 +789,7 @@ export default function(component) {
     uploadBase: item.uploadBase || "",
     uploadCountdown: item.uploadCountdown || "",
     uploadTsMs: item.uploadTsMs,
+    uploadUrgency: item.uploadUrgency || "",
     schedDateIso: item.schedDateIso || "",
   }));
 
@@ -789,10 +866,41 @@ export default function(component) {
   if (root.__ytqTimerId) clearInterval(root.__ytqTimerId);
   root.__ytqTimerId = setInterval(() => refreshCountdowns(root), COUNTDOWN_MS);
 
+  if (root.__ytqDocClickHandler) {
+    document.removeEventListener("click", root.__ytqDocClickHandler);
+  }
+  if (root.__ytqDocKeyHandler) {
+    document.removeEventListener("keydown", root.__ytqDocKeyHandler);
+  }
+  root.__ytqDocClickHandler = (ev) => {
+    if (!root.querySelector('.ytq-card[data-confirm-delete="1"]')) return;
+    const path = typeof ev.composedPath === "function" ? ev.composedPath() : [];
+    for (let i = 0; i < path.length; i += 1) {
+      const node = path[i];
+      if (node && node.classList && node.classList.contains("ytq-confirm-group")) return;
+    }
+    const target = ev.target;
+    if (target && target.closest && target.closest(".ytq-confirm-group")) return;
+    clearDeleteConfirm(root);
+  };
+  root.__ytqDocKeyHandler = (ev) => {
+    if (ev.key === "Escape") clearDeleteConfirm(root);
+  };
+  document.addEventListener("click", root.__ytqDocClickHandler);
+  document.addEventListener("keydown", root.__ytqDocKeyHandler);
+
   return () => {
     if (root.__ytqTimerId) {
       clearInterval(root.__ytqTimerId);
       root.__ytqTimerId = null;
+    }
+    if (root.__ytqDocClickHandler) {
+      document.removeEventListener("click", root.__ytqDocClickHandler);
+      root.__ytqDocClickHandler = null;
+    }
+    if (root.__ytqDocKeyHandler) {
+      document.removeEventListener("keydown", root.__ytqDocKeyHandler);
+      root.__ytqDocKeyHandler = null;
     }
     if (root.__ytqDrag && root.__ytqDrag.active && typeof root.__ytqDrag.cancel === "function") {
       root.__ytqDrag.cancel();

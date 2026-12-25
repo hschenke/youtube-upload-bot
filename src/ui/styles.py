@@ -75,6 +75,18 @@ _APP_CSS = """
         border-color: var(--ytbot-border-strong);
     }
 
+    div[data-testid="stExpander"] {
+        border-radius: var(--ytbot-radius);
+        border: 1px solid var(--ytbot-border);
+        background: var(--ytbot-surface);
+        overflow: hidden;
+    }
+
+    div[data-testid="stExpander"] summary {
+        font-weight: 600;
+        color: var(--ytbot-text);
+    }
+
     /* Modern buttons */
     button[kind="primary"],
     a[data-testid="stBaseButton-primary"] {

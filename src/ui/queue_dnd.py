@@ -76,11 +76,16 @@ def build_queue_card_payloads(
         upload_base = ""
         upload_countdown = ""
         upload_ts_ms: int | None = None
+        upload_urgency = ""
         if settings.auto_upload_enabled:
             upload_base, maybe_countdown = format_scheduled_upload_parts(
                 sched_dt,
                 tz_name=settings.schedule_timezone,
             )
+            if upload_base.startswith("Heute"):
+                upload_urgency = "today"
+            elif upload_base.startswith("Morgen"):
+                upload_urgency = "tomorrow"
             if maybe_countdown is not None:
                 upload_countdown = maybe_countdown
                 upload_ts_ms = int(sched_dt.timestamp() * 1000)
@@ -104,6 +109,7 @@ def build_queue_card_payloads(
                 "uploadBase": upload_base,
                 "uploadCountdown": upload_countdown,
                 "uploadTsMs": upload_ts_ms,
+                "uploadUrgency": upload_urgency,
                 "schedDateIso": sched_dt.date().isoformat(),
             }
         )
