@@ -1238,3 +1238,47 @@ def test_settings_view_allowlist_validation_and_save_apptest(
     finally:
         check_repo.close()
     ui_app._get_shared_repository.clear()
+
+
+def test_consume_pending_queue_reorder_and_dnd_js_mechanics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from src.ui.queue_dnd_js import QUEUE_DND_JS
+
+    assert "findScrollContainer" in QUEUE_DND_JS
+    assert "ytq-card--floating" in QUEUE_DND_JS
+    assert "ytq-card--placeholder" in QUEUE_DND_JS
+    assert "ytq-saving" not in QUEUE_DND_JS
+
+    fake_session: dict[str, object] = {}
+    monkeypatch.setattr(queue_dnd, "st", SimpleNamespace(session_state=fake_session))
+
+    assert queue_dnd.consume_pending_queue_reorder("acc_1") is None
+
+    # Non-reorder actions are ignored and must not consume the event ID
+    fake_session["ytbot_queue_dnd_acc_1"] = {
+        "action": {
+            "eventId": "evt_del_1",
+            "type": "delete",
+            "videoId": "vid_1",
+        }
+    }
+    assert queue_dnd.consume_pending_queue_reorder("acc_1") is None
+    assert queue_dnd._LAST_EVENT_ID_KEY not in fake_session
+
+    # Valid reorder action is consumed once and deduplicated on subsequent calls
+    fake_session["ytbot_queue_dnd_acc_1"] = {
+        "action": {
+            "eventId": "evt_re_1",
+            "type": "reorder",
+            "order": ["vid_2", "vid_1"],
+        }
+    }
+    consumed = queue_dnd.consume_pending_queue_reorder("acc_1")
+    assert consumed is not None
+    assert consumed.action_type == "reorder"
+    assert consumed.ordered_ids == ("vid_2", "vid_1")
+    assert queue_dnd.consume_pending_queue_reorder("acc_1") is None
+

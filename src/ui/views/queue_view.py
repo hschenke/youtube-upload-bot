@@ -44,7 +44,11 @@ from src.ui.formatters import (
     format_status_badge,
 )
 from src.ui.nav_transition import render_page_skeleton_html
-from src.ui.queue_dnd import QueueDndEvent, render_draggable_queue_list
+from src.ui.queue_dnd import (
+    QueueDndEvent,
+    consume_pending_queue_reorder,
+    render_draggable_queue_list,
+)
 from src.ui.state import (
     get_cached_queue_snapshot,
     invalidate_app_cache,
@@ -646,7 +650,6 @@ def _handle_queue_dnd_event(
         )
         if changed:
             invalidate_queue_cache(current_account.account_id)
-            st.toast("Reihenfolge gespeichert.", icon="✅")
             st.rerun()
         return False
 
@@ -787,6 +790,13 @@ def _render_queue_list_card(
     *,
     base_settings: AppSettings | None = None,
 ) -> None:
+    pending_reorder = consume_pending_queue_reorder(current_account.account_id)
+    if pending_reorder is not None and repository.reorder_queued_videos(
+        pending_reorder.ordered_ids,
+        account_id=current_account.account_id,
+    ):
+        invalidate_queue_cache(current_account.account_id)
+
     is_cold_remote = bool(
         repository.is_remote
         and peek_cached_queue_snapshot(repository, current_account.account_id) is None
@@ -810,11 +820,11 @@ def _render_queue_list_card(
     )
 
     if queued or active_skipped:
-        col_title, col_clear = st.columns([3.2, 1.3], vertical_alignment="center")
-        col_title.subheader(f"📋 Warteschlange ({len(queued)})")
-        if col_clear.button("🗑️ Alle entfernen", key="q_clear_all_btn", width="stretch"):
-            st.session_state[_CLEAR_ALL_CONFIRM_KEY] = True
-            st.rerun()
+        with st.container(horizontal=True, vertical_alignment="center", gap="small"):
+            st.subheader(f"📋 Warteschlange ({len(queued)})", width="content")
+            if st.button("🗑️ Alle entfernen", key="q_clear_all_btn", width="content"):
+                st.session_state[_CLEAR_ALL_CONFIRM_KEY] = True
+                st.rerun()
         _render_clear_all_confirmation(
             settings,
             repository,

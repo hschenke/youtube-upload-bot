@@ -42,6 +42,13 @@ QUEUE_DND_CSS = """
         box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
         opacity 140ms ease;
     user-select: none;
+    touch-action: pan-y;
+    cursor: grab;
+}
+
+.ytq-card a,
+.ytq-card button {
+    cursor: pointer;
 }
 
 .ytq-card:hover {
@@ -64,32 +71,22 @@ QUEUE_DND_CSS = """
     border-left-color: #FF2B4E;
 }
 
-.ytq-card--dragging {
-    opacity: 0.42;
-    transform: scale(0.985);
-    box-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
-}
-
-.ytq-card.ytq-drop-before::before,
-.ytq-card.ytq-drop-after::after {
-    content: "";
-    position: absolute;
-    left: 10px;
-    right: 10px;
-    height: 3px;
-    border-radius: 999px;
-    background: #FF2B4E;
-    box-shadow: 0 0 12px rgba(255, 43, 78, 0.85);
+.ytq-card--placeholder {
+    opacity: 0.22;
+    border: 1.5px dashed rgba(255, 43, 78, 0.55);
+    background: rgba(255, 43, 78, 0.05);
+    box-shadow: none;
     pointer-events: none;
-    z-index: 4;
 }
 
-.ytq-card.ytq-drop-before::before {
-    top: -6px;
-}
-
-.ytq-card.ytq-drop-after::after {
-    bottom: -6px;
+.ytq-card--floating {
+    box-shadow:
+        0 20px 44px rgba(0, 0, 0, 0.55),
+        0 0 0 1px rgba(255, 43, 78, 0.55);
+    background: rgba(23, 31, 50, 0.98);
+    transform: scale(1.015);
+    will-change: transform;
+    cursor: grabbing;
 }
 
 .ytq-grip {
@@ -338,26 +335,6 @@ QUEUE_DND_CSS = """
     background: rgba(255, 43, 78, 0.16);
     border-color: rgba(255, 43, 78, 0.48);
     color: #FF8FA3;
-}
-
-.ytq-saving {
-    position: sticky;
-    top: 8px;
-    align-self: flex-end;
-    padding: 4px 10px;
-    border-radius: 999px;
-    font-size: 0.74rem;
-    font-weight: 600;
-    color: #F8FAFC;
-    background: rgba(17, 23, 38, 0.94);
-    border: 1px solid rgba(255, 43, 78, 0.48);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-    z-index: 6;
-    display: none;
-}
-
-.ytq-root.is-saving .ytq-saving {
-    display: inline-flex;
 }
 
 @media (hover: none) and (pointer: coarse) {

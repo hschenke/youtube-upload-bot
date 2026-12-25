@@ -145,6 +145,19 @@ def parse_queue_dnd_event(raw: Any) -> QueueDndEvent | None:
     )
 
 
+def consume_pending_queue_reorder(account_id: str) -> QueueDndEvent | None:
+    """Consumes a pending drag-and-drop reorder event from session state before querying."""
+    raw_state = st.session_state.get(f"ytbot_queue_dnd_{account_id}")
+    raw_action = raw_state.get("action") if raw_state is not None and hasattr(raw_state, "get") else None
+    event = parse_queue_dnd_event(raw_action)
+    if event is None or event.action_type != "reorder":
+        return None
+    if st.session_state.get(_LAST_EVENT_ID_KEY) == event.event_id:
+        return None
+    st.session_state[_LAST_EVENT_ID_KEY] = event.event_id
+    return event
+
+
 def render_draggable_queue_list(
     queued: Sequence[VideoQueueItem],
     scheduled_datetimes: Sequence[datetime],
