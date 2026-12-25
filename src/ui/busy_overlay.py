@@ -151,6 +151,7 @@ function hideBusyOverlay(immediate) {{
 }}
 
 function bindClickListenerOnce() {{
+    window.__ytbotShowBusyOverlay = showBusyOverlay;
     if (window.__ytbotBusyOverlayBound) return;
     window.__ytbotBusyOverlayBound = true;
     document.addEventListener(

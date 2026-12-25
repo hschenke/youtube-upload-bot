@@ -211,6 +211,81 @@ def test_chronological_queue_ordering_and_legacy_column_migration(
         repo.close()
 
 
+def test_reorder_queued_videos_batch_and_account_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "reorder_bot.db"
+    monkeypatch.setenv("LOCAL_DB_PATH", str(db_path))
+    monkeypatch.delenv("TURSO_URL", raising=False)
+    monkeypatch.delenv("TURSO_KEY", raising=False)
+
+    settings = load_app_settings(yaml_path=Path("config/settings.yaml"), dotenv_path=None)
+    repo = create_repository(settings)
+    try:
+        a1 = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_r_1",
+                filename="one.mp4",
+                mime_type="video/mp4",
+                size_bytes=100,
+                original_created_at="2026-01-01T10:00:00Z",
+            ),
+            account_id="acc_r1",
+        )
+        a2 = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_r_2",
+                filename="two.mp4",
+                mime_type="video/mp4",
+                size_bytes=100,
+                original_created_at="2026-01-02T10:00:00Z",
+            ),
+            account_id="acc_r1",
+        )
+        a3 = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_r_3",
+                filename="three.mp4",
+                mime_type="video/mp4",
+                size_bytes=100,
+                original_created_at="2026-01-03T10:00:00Z",
+            ),
+            account_id="acc_r1",
+        )
+        other = repo.upsert_staged_video(
+            DriveVideoFile(
+                drive_file_id="drv_r_other",
+                filename="other.mp4",
+                mime_type="video/mp4",
+                size_bytes=100,
+                original_created_at="2026-01-01T09:00:00Z",
+            ),
+            account_id="acc_r2",
+        )
+
+        # Unchanged order returns False
+        assert repo.reorder_queued_videos([a1.id, a2.id, a3.id], account_id="acc_r1") is False
+
+        # Unknown IDs and other account IDs are ignored; missing IDs stay appended in order
+        assert (
+            repo.reorder_queued_videos(
+                [a3.id, other.id, "missing_id", a1.id],
+                account_id="acc_r1",
+            )
+            is True
+        )
+        assert [v.id for v in repo.list_queued_chronological(account_id="acc_r1")] == [
+            a3.id,
+            a1.id,
+            a2.id,
+        ]
+        # Other account remains untouched
+        assert [v.id for v in repo.list_queued_chronological(account_id="acc_r2")] == [other.id]
+    finally:
+        repo.close()
+
+
 def test_uploaded_history_sorted_by_upload_date_newest_first_and_total_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

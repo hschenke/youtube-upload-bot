@@ -1,4 +1,4 @@
-"""Zentrale Desktop- & Mobile-CSS-Styles im Creator-Studio-Ink-Designsystem."""
+"""Zentrale Desktop- & Mobile-CSS-Styles im Creator-Studio-Obsidian-Designsystem."""
 
 from __future__ import annotations
 
@@ -10,23 +10,36 @@ _APP_CSS = """
 
     :root {
         --ytbot-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        --ytbot-surface: rgba(15, 23, 42, 0.55);
-        --ytbot-surface-elevated: rgba(30, 41, 59, 0.52);
-        --ytbot-border: rgba(148, 163, 184, 0.16);
-        --ytbot-border-strong: rgba(148, 163, 184, 0.30);
+        --ytbot-bg: #0A0D14;
+        --ytbot-surface: rgba(17, 23, 38, 0.78);
+        --ytbot-surface-elevated: rgba(24, 32, 52, 0.82);
+        --ytbot-border: rgba(148, 163, 184, 0.14);
+        --ytbot-border-strong: rgba(148, 163, 184, 0.28);
         --ytbot-text: #F8FAFC;
         --ytbot-muted: #94A3B8;
         --ytbot-accent: #FF2B4E;
+        --ytbot-accent-hover: #E11D48;
         --ytbot-accent-soft: rgba(255, 43, 78, 0.16);
         --ytbot-radius: 14px;
         --ytbot-ease: cubic-bezier(0.22, 1, 0.36, 1);
-        --ytbot-text-heading: 1.125rem;
-        --ytbot-text-body: 0.9375rem;
-        --ytbot-text-sm: 0.8125rem;
+        --ytbot-text-heading: 1.0625rem;
+        --ytbot-text-body: 0.92rem;
+        --ytbot-text-sm: 0.8rem;
     }
 
     html, body, [class*="stApp"] {
         font-family: var(--ytbot-font-sans);
+    }
+
+    [data-testid="stAppViewContainer"] {
+        background:
+            radial-gradient(ellipse 75% 42% at 50% -10%, rgba(255, 43, 78, 0.085), transparent 72%),
+            radial-gradient(ellipse 55% 35% at 88% 0%, rgba(56, 189, 248, 0.05), transparent 70%),
+            var(--ytbot-bg);
+    }
+
+    header[data-testid="stHeader"] {
+        background: transparent !important;
     }
 
     section[data-testid="stSidebar"],
@@ -38,23 +51,111 @@ _APP_CSS = """
         scrollbar-gutter: stable;
     }
 
-    .block-container {
-        max-width: 1080px;
-        padding-top: 3.9rem !important;
-        padding-bottom: 3rem;
+    .block-container,
+    [data-testid="stMainBlockContainer"] {
+        max-width: 1120px;
+        padding-top: 2.85rem !important;
+        padding-bottom: 4.5rem;
         padding-left: 1.5rem;
         padding-right: 1.5rem;
     }
 
+    /* Elevated Obsidian cards */
     div[data-testid="stVerticalBlockBorderWrapper"] {
         border-radius: var(--ytbot-radius);
-        border-color: var(--ytbot-border);
+        border: 1px solid var(--ytbot-border);
         background: var(--ytbot-surface);
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 8px 24px rgba(0, 0, 0, 0.22);
         transition: border-color 180ms var(--ytbot-ease), box-shadow 180ms var(--ytbot-ease);
     }
 
     div[data-testid="stVerticalBlockBorderWrapper"]:hover {
         border-color: var(--ytbot-border-strong);
+    }
+
+    /* Modern buttons */
+    button[kind="primary"],
+    a[data-testid="stBaseButton-primary"] {
+        background: linear-gradient(135deg, var(--ytbot-accent) 0%, var(--ytbot-accent-hover) 100%) !important;
+        border: 1px solid rgba(255, 143, 163, 0.28) !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 6px 18px rgba(255, 43, 78, 0.24) !important;
+        transition: transform 150ms var(--ytbot-ease), box-shadow 150ms var(--ytbot-ease), filter 150ms ease !important;
+    }
+
+    button[kind="primary"]:hover,
+    a[data-testid="stBaseButton-primary"]:hover {
+        filter: brightness(1.06);
+        box-shadow: 0 8px 24px rgba(255, 43, 78, 0.36) !important;
+        transform: translateY(-1px);
+    }
+
+    button[kind="secondary"],
+    a[data-testid="stBaseButton-secondary"] {
+        background: rgba(30, 41, 59, 0.56) !important;
+        border: 1px solid rgba(148, 163, 184, 0.22) !important;
+        border-radius: 10px !important;
+        font-weight: 500 !important;
+        color: #E2E8F0 !important;
+        transition: background 150ms ease, border-color 150ms ease, transform 150ms var(--ytbot-ease) !important;
+    }
+
+    button[kind="secondary"]:hover,
+    a[data-testid="stBaseButton-secondary"]:hover {
+        background: rgba(51, 65, 85, 0.72) !important;
+        border-color: rgba(148, 163, 184, 0.38) !important;
+        color: #FFFFFF !important;
+    }
+
+    /* Modern segmented control track */
+    div[data-testid="stSegmentedControl"] {
+        background: rgba(10, 13, 20, 0.62);
+        border: 1px solid var(--ytbot-border);
+        border-radius: 12px;
+        padding: 3px;
+    }
+
+    div[data-testid="stSegmentedControl"] button {
+        border-radius: 9px !important;
+        font-weight: 600 !important;
+        border-color: transparent !important;
+        transition: background 160ms var(--ytbot-ease), color 160ms ease !important;
+    }
+
+    div[data-testid="stSegmentedControl"] button[aria-pressed="true"],
+    div[data-testid="stSegmentedControl"] button[aria-checked="true"],
+    div[data-testid="stSegmentedControl"] button[kind="segmented_controlActive"] {
+        background: var(--ytbot-accent-soft) !important;
+        border: 1px solid rgba(255, 43, 78, 0.45) !important;
+        color: #FFFFFF !important;
+        box-shadow: 0 2px 10px rgba(255, 43, 78, 0.14);
+    }
+
+    /* Inputs & file uploader */
+    div[data-baseweb="select"] > div,
+    div[data-baseweb="input"] > div {
+        background: rgba(10, 13, 20, 0.68) !important;
+        border-color: rgba(148, 163, 184, 0.22) !important;
+        border-radius: 10px !important;
+    }
+
+    div[data-baseweb="select"] > div:hover,
+    div[data-baseweb="input"] > div:hover {
+        border-color: rgba(148, 163, 184, 0.42) !important;
+    }
+
+    section[data-testid="stFileUploaderDropzone"] {
+        background: rgba(10, 13, 20, 0.52) !important;
+        border: 1.5px dashed rgba(148, 163, 184, 0.26) !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
+        transition: border-color 160ms ease, background 160ms ease !important;
+    }
+
+    section[data-testid="stFileUploaderDropzone"]:hover {
+        border-color: rgba(255, 43, 78, 0.55) !important;
+        background: rgba(255, 43, 78, 0.05) !important;
     }
 
     /* Hide native Streamlit skeleton flashes and header anchors */
@@ -84,12 +185,61 @@ _APP_CSS = """
         display: none !important;
     }
 
-    /* Zero-height Components v2 nav bridge */
-    div[data-testid="stElementContainer"]:has(.ytbot-nav-bridge) {
+    /* Zero-height Components v2 bridges */
+    div[data-testid="stElementContainer"]:has(.ytbot-nav-bridge),
+    div[data-testid="stElementContainer"]:has(.ytbot-floating-top-bridge) {
         display: none !important;
         margin: 0 !important;
         padding: 0 !important;
         height: 0 !important;
+    }
+
+    /* Floating Back-to-Top button */
+    #ytbot-scroll-top-btn {
+        position: fixed;
+        right: calc(24px + env(safe-area-inset-right, 0px));
+        bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+        z-index: 95;
+        width: 44px;
+        height: 44px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(17, 23, 38, 0.86);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        color: #F8FAFC;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+        opacity: 0;
+        transform: translateY(12px) scale(0.94);
+        pointer-events: none;
+        transition:
+            opacity 200ms var(--ytbot-ease),
+            transform 200ms var(--ytbot-ease),
+            background 160ms ease,
+            border-color 160ms ease,
+            box-shadow 160ms ease;
+    }
+
+    #ytbot-scroll-top-btn.is-visible {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+        pointer-events: auto;
+    }
+
+    #ytbot-scroll-top-btn:hover {
+        background: linear-gradient(135deg, var(--ytbot-accent) 0%, var(--ytbot-accent-hover) 100%);
+        border-color: rgba(255, 143, 163, 0.55);
+        box-shadow: 0 12px 30px rgba(255, 43, 78, 0.42);
+        transform: translateY(-2px) scale(1.03);
+    }
+
+    #ytbot-scroll-top-btn:focus-visible {
+        outline: 2px solid var(--ytbot-accent);
+        outline-offset: 2px;
     }
 
     /* Instant text-first page transition shell & accessible semantic skeletons */
@@ -109,7 +259,7 @@ _APP_CSS = """
         position: fixed;
         bottom: 0;
         z-index: 45;
-        background: #0E1117;
+        background: var(--ytbot-bg);
         overflow-y: auto;
         pointer-events: auto;
     }
@@ -119,7 +269,7 @@ _APP_CSS = """
     }
 
     .ytbot-nav-shell-inner {
-        max-width: 1080px;
+        max-width: 1120px;
         margin: 0 auto;
         padding: 0.75rem 1.5rem 2.5rem 1.5rem;
         box-sizing: border-box;
@@ -206,7 +356,6 @@ _APP_CSS = """
     .ytbot-sk-line--mid { width: 72%; }
     .ytbot-sk-line--short { width: 42%; }
 
-    /* Instant segmented-control active highlight swap */
     .st-key-ytbot_nav_tabs button.ytbot-nav-pending-active {
         background: var(--ytbot-accent-soft) !important;
         border-color: rgba(255, 43, 78, 0.55) !important;
@@ -229,7 +378,7 @@ _APP_CSS = """
         contain-intrinsic-size: auto none auto 54px;
     }
 
-    /* Login gate anti-flash for returning users with valid localStorage session */
+    /* Login gate anti-flash */
     @keyframes ytbotLoginReveal {
         0%, 82% { opacity: 0; visibility: hidden; pointer-events: none; }
         100% { opacity: 1; visibility: visible; pointer-events: auto; }
@@ -287,6 +436,7 @@ _APP_CSS = """
         font-weight: 700 !important;
         letter-spacing: -0.02em !important;
         line-height: 1.25 !important;
+        margin-bottom: 0.15rem !important;
     }
 
     p, li, div[data-testid="stMarkdownContainer"] {
@@ -307,82 +457,77 @@ _APP_CSS = """
         font-variant-numeric: tabular-nums;
     }
 
-    div[data-testid="stImage"] img {
-        max-height: 170px;
-        object-fit: cover;
-        border-radius: 10px;
-    }
-
+    /* Brand header */
     .ytbot-brand {
-        font-size: 1.22rem;
+        font-size: 1.18rem;
         font-weight: 700;
         letter-spacing: -0.025em;
         color: var(--ytbot-text);
         display: flex;
         align-items: center;
-        gap: 0.5rem;
+        gap: 0.52rem;
         flex-wrap: wrap;
         line-height: 1.15;
     }
 
-    .ytbot-ver {
-        font-size: var(--ytbot-text-sm);
-        font-weight: 600;
-        font-variant-numeric: tabular-nums;
-        padding: 2px 9px;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid var(--ytbot-border-strong);
-        color: #CBD5E1;
-    }
-
-    .ytbot-queue-thumb {
-        width: 100%;
-        aspect-ratio: 16 / 10;
-        max-height: 160px;
-        object-fit: cover;
-        border-radius: 10px;
-        display: block;
-        border: 1px solid var(--ytbot-border);
-        background: rgba(15, 23, 42, 0.65);
-    }
-
-    .ytbot-thumb-placeholder {
-        aspect-ratio: 16 / 10;
-        min-height: 76px;
-        display: flex;
+    .ytbot-brand-mark {
+        display: inline-flex;
         align-items: center;
         justify-content: center;
-        font-size: 1.6rem;
-        border-radius: 10px;
-        background: rgba(255, 255, 255, 0.04);
-        border: 1px solid var(--ytbot-border);
+        width: 28px;
+        height: 22px;
+        border-radius: 7px;
+        background: linear-gradient(135deg, var(--ytbot-accent) 0%, var(--ytbot-accent-hover) 100%);
+        color: #FFFFFF;
+        font-size: 0.72rem;
+        line-height: 1;
+        box-shadow: 0 4px 12px rgba(255, 43, 78, 0.35);
     }
 
-    .ytbot-next-badge {
-        display: inline-block;
-        padding: 2px 10px;
-        border-radius: 999px;
-        font-size: var(--ytbot-text-sm);
-        font-weight: 700;
+    .ytbot-ver {
+        font-size: 0.74rem;
+        font-weight: 600;
         font-variant-numeric: tabular-nums;
-        background: var(--ytbot-accent-soft);
-        border: 1px solid rgba(255, 43, 78, 0.55);
-        color: #FF8FA3;
-        margin-bottom: 4px;
-    }
-
-    .ytbot-pos-badge {
-        display: inline-block;
-        padding: 2px 10px;
+        padding: 2px 8px;
         border-radius: 999px;
-        font-size: var(--ytbot-text-sm);
-        font-weight: 700;
-        font-variant-numeric: tabular-nums;
-        background: rgba(148, 163, 184, 0.14);
-        border: 1px solid var(--ytbot-border-strong);
+        background: rgba(148, 163, 184, 0.10);
+        border: 1px solid rgba(148, 163, 184, 0.24);
         color: #CBD5E1;
-        margin-bottom: 4px;
+    }
+
+    /* Schedule pill in Queue controls */
+    .ytbot-schedule-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.45rem;
+        flex-wrap: wrap;
+        width: fit-content;
+        max-width: 100%;
+        padding: 5px 11px;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: #E2E8F0;
+        background: rgba(30, 41, 59, 0.68);
+        border: 1px solid rgba(148, 163, 184, 0.20);
+        margin: 0.2rem 0 0.7rem 0;
+    }
+
+    .ytbot-schedule-pill--done {
+        border-color: rgba(74, 222, 128, 0.38);
+        color: #BBF7D0;
+        background: rgba(20, 83, 45, 0.28);
+    }
+
+    .ytbot-schedule-pill--paused {
+        color: var(--ytbot-muted);
+    }
+
+    .ytbot-queue-hint {
+        font-size: 0.78rem;
+        color: var(--ytbot-muted);
+        margin: -0.15rem 0 0.55rem 0;
     }
 
     .ytbot-cross-badge {
@@ -397,21 +542,22 @@ _APP_CSS = """
         margin: 0.25rem 0 0.5rem 0;
     }
 
+    /* History thumbnails & rows */
     .ytbot-hist-thumb-link {
         display: block;
-        width: 72px;
-        height: 52px;
-        border-radius: 8px;
+        width: 84px;
+        height: 56px;
+        border-radius: 10px;
         overflow: hidden;
         position: relative;
         text-decoration: none !important;
-        border: 1px solid var(--ytbot-border);
-        background: rgba(15, 23, 42, 0.7);
+        border: 1px solid rgba(148, 163, 184, 0.20);
+        background: rgba(10, 13, 20, 0.85);
         transition: transform 160ms var(--ytbot-ease), border-color 160ms var(--ytbot-ease);
     }
 
     .ytbot-hist-thumb-link:hover {
-        transform: scale(1.03);
+        transform: scale(1.04);
         border-color: var(--ytbot-accent);
     }
 
@@ -421,10 +567,10 @@ _APP_CSS = """
     }
 
     .ytbot-hist-thumb-wrap {
-        width: 72px;
-        height: 52px;
+        width: 84px;
+        height: 56px;
         position: relative;
-        border-radius: 8px;
+        border-radius: 10px;
         overflow: hidden;
     }
 
@@ -432,13 +578,14 @@ _APP_CSS = """
         width: 100%;
         height: 100%;
         object-fit: cover;
+        object-position: center;
         display: block;
     }
 
     .ytbot-hist-thumb-empty {
-        width: 72px;
-        height: 52px;
-        border-radius: 8px;
+        width: 84px;
+        height: 56px;
+        border-radius: 10px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -453,9 +600,9 @@ _APP_CSS = """
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(15, 23, 42, 0.45);
+        background: rgba(10, 13, 20, 0.42);
         color: #FFFFFF;
-        font-size: 0.9rem;
+        font-size: 0.92rem;
         opacity: 0;
         transition: opacity 160ms var(--ytbot-ease);
         pointer-events: none;
@@ -528,26 +675,23 @@ _APP_CSS = """
     }
 
     @keyframes ytbot-shimmer {
-        0% {
-            background-position: 200% 0;
-        }
-        100% {
-            background-position: -200% 0;
-        }
+        0% { background-position: 200% 0; }
+        100% { background-position: -200% 0; }
     }
 
     .ytbot-hist-divider {
         border: none;
-        border-top: 1px solid rgba(255, 255, 255, 0.08);
-        margin: 6px 0;
+        border-top: 1px solid rgba(148, 163, 184, 0.10);
+        margin: 8px 0;
     }
 
+    /* Busy overlay */
     #ytbot-busy-overlay {
         position: fixed;
         inset: 0;
         z-index: 999999;
-        background: rgba(15, 23, 42, 0.55);
-        backdrop-filter: blur(2px);
+        background: rgba(10, 13, 20, 0.58);
+        backdrop-filter: blur(4px);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -567,9 +711,9 @@ _APP_CSS = """
         gap: 0.75rem;
         padding: 0.85rem 1.25rem;
         border-radius: 12px;
-        background: rgba(15, 23, 42, 0.92);
+        background: rgba(17, 23, 38, 0.94);
         border: 1px solid var(--ytbot-border-strong);
-        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
     }
 
     .ytbot-busy-spinner {
@@ -577,7 +721,7 @@ _APP_CSS = """
         height: 20px;
         border-radius: 50%;
         border: 2.5px solid rgba(148, 163, 184, 0.35);
-        border-top-color: #F8FAFC;
+        border-top-color: var(--ytbot-accent);
         animation: ytbot-spin 0.75s linear infinite;
     }
 
@@ -588,15 +732,14 @@ _APP_CSS = """
     }
 
     @keyframes ytbot-spin {
-        to {
-            transform: rotate(360deg);
-        }
+        to { transform: rotate(360deg); }
     }
 
+    /* Upload hints & timer helpers */
     .ytbot-upload-hint {
-        font-size: var(--ytbot-text-sm);
+        font-size: 0.78rem;
         color: var(--ytbot-muted);
-        margin: 0.25rem 0 0.1rem 0;
+        margin: 0.3rem 0 0.15rem 0;
         line-height: 1.35;
     }
 
@@ -604,11 +747,6 @@ _APP_CSS = """
         color: #60A5FA;
         font-weight: 600;
         text-decoration: underline;
-    }
-
-    .ytbot-upload-line {
-        font-size: var(--ytbot-text-body);
-        line-height: 1.35;
     }
 
     .ytbot-upload-timer {
@@ -622,10 +760,10 @@ _APP_CSS = """
     }
 
     .ytbot-upload-danger {
-        font-size: var(--ytbot-text-sm);
+        font-size: 0.76rem;
         font-weight: 500;
-        color: rgba(248, 113, 113, 0.78);
-        margin: 0.1rem 0 0.45rem 0;
+        color: rgba(248, 113, 113, 0.85);
+        margin: 0.1rem 0 0.15rem 0;
         line-height: 1.35;
     }
 
@@ -674,22 +812,22 @@ _APP_CSS = """
     @media (max-width: 768px) {
         .block-container,
         [data-testid="stMainBlockContainer"] {
-            padding-top: calc(3.35rem + env(safe-area-inset-top, 0px)) !important;
-            padding-bottom: 3.5rem !important;
-            padding-left: 0.85rem !important;
-            padding-right: 0.85rem !important;
+            padding-top: calc(2.35rem + env(safe-area-inset-top, 0px)) !important;
+            padding-bottom: 4.5rem !important;
+            padding-left: 0.8rem !important;
+            padding-right: 0.8rem !important;
         }
         .ytbot-nav-shell-inner {
-            padding: 0.6rem 0.85rem 2.5rem 0.85rem;
+            padding: 0.6rem 0.8rem 2.5rem 0.8rem;
         }
         .ytbot-brand {
-            font-size: 1.08rem;
+            font-size: 1.05rem;
         }
         .ytbot-hist-thumb-link,
         .ytbot-hist-thumb-wrap,
         .ytbot-hist-thumb-empty {
-            width: 60px;
-            height: 44px;
+            width: 68px;
+            height: 46px;
         }
         .ytbot-sk-btn-row {
             grid-template-columns: 1fr;
@@ -714,6 +852,10 @@ _APP_CSS = """
         a[data-testid="stBaseButton-primary"],
         a[data-testid="stBaseButton-secondary"] {
             min-height: 44px;
+        }
+        #ytbot-scroll-top-btn {
+            right: calc(16px + env(safe-area-inset-right, 0px));
+            bottom: calc(16px + env(safe-area-inset-bottom, 0px));
         }
     }
 

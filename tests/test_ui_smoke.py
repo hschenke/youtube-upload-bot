@@ -18,7 +18,16 @@ from src.security import web_session
 from src.security.crypto import generate_encryption_key
 from src.storage.repository import create_repository
 from src.ui import app as ui_app
-from src.ui import auth_view, busy_overlay, cookie_bridge, formatters, state, styles
+from src.ui import (
+    auth_view,
+    busy_overlay,
+    cookie_bridge,
+    floating_top,
+    formatters,
+    queue_dnd,
+    state,
+    styles,
+)
 from src.ui.views import history_view, queue_view, settings_view, test_mode_view
 from src.worker.cli_worker import build_arg_parser
 from streamlit.testing.v1 import AppTest
@@ -142,7 +151,14 @@ def test_ui_modules_and_formatters_smoke() -> None:
     assert "ytbot-upload-timer" in styles._APP_CSS
     assert "st-key-ytbot_pc_files_" in busy_overlay._BUSY_OVERLAY_JS
     assert "data-ytbot-upload-ts" in busy_overlay._BUSY_OVERLAY_JS
+    assert "__ytbotShowBusyOverlay" in busy_overlay._BUSY_OVERLAY_JS
+    assert "ytbot-scroll-top-btn" in styles._APP_CSS
+    assert "ytbot-scroll-top-btn" in floating_top._FLOATING_TOP_JS
+    assert "ytbot-schedule-pill" in styles._APP_CSS
+    assert callable(floating_top.render_floating_scroll_top)
+    assert callable(queue_dnd.render_draggable_queue_list)
     assert "sync_busy_overlay()" in Path("src/ui/app.py").read_text(encoding="utf-8")
+    assert "render_floating_scroll_top()" in Path("src/ui/app.py").read_text(encoding="utf-8")
     assert callable(queue_view.render_queue_view)
     assert callable(history_view.render_history_view)
     assert callable(test_mode_view.render_test_mode_view)
@@ -322,8 +338,9 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     app.run(timeout=15)
     assert not app.exception
     assert any("Warteschlange" in s.value for s in app.subheader)
-    assert any("#1 - next" in md.value for md in app.markdown)
-    assert any("⏰ Up:" in md.value for md in app.markdown)
+    assert not any("Öffnen" in b.label for b in app.button)
+    assert not any(b.label in {"⬆️", "⬇️"} for b in app.button)
+    assert any("Ziehen zum Sortieren" in md.value for md in app.markdown)
     assert queue_view._SOURCE_LOCAL == "📁 Lokal"
     assert app.session_state["ytbot_queue_import_source"] == "📁 Lokal"
     assert any("drive.google.com" in md.value for md in app.markdown)
@@ -334,9 +351,38 @@ def test_streamlit_apptest_renders_login_and_all_three_views(
     assert not any("Vom Rechner" in md.value for md in app.markdown)
     assert not any("Vom Rechner" in b.label for b in app.button)
     assert not any("Vom Rechner" in c.value for c in app.caption)
-    skip_buttons = [b for b in app.button if "Tag überspringen" in b.label]
-    assert len(skip_buttons) == 1
-    skip_buttons[0].click()
+
+    # Queue DnD payload + event parser smoke check
+    check_repo = create_repository(base)
+    try:
+        q_items = check_repo.list_queued_chronological(account_id="acc_ui_1")
+        assert len(q_items) == 1
+        sched_dts = queue_view.compute_scheduled_upload_datetimes(base, len(q_items))
+        payloads = queue_dnd.build_queue_card_payloads(q_items, sched_dts, base)
+        assert len(payloads) == 1
+        assert payloads[0]["driveUrl"].startswith("https://drive.google.com/")
+        assert payloads[0]["isShort"] is True
+        assert payloads[0]["filename"] == "queued_clip.mp4"
+
+        parsed_skip = queue_dnd.parse_queue_dnd_event(
+            {
+                "eventId": "evt_skip_1",
+                "type": "skip_day",
+                "videoId": q_items[0].id,
+                "dateIso": "2026-12-30",
+            }
+        )
+        assert parsed_skip is not None
+        assert parsed_skip.action_type == "skip_day"
+        assert queue_dnd.parse_queue_dnd_event({"type": "bad", "eventId": "e1"}) is None
+        assert queue_dnd.parse_queue_dnd_event({"type": "reorder", "eventId": "e2", "order": []}) is None
+
+        check_repo.add_skipped_upload_date("acc_ui_1", "2026-12-30", min_keep_date="2026-12-25")
+    finally:
+        check_repo.close()
+    ui_app._get_shared_repository.clear()
+    app = AppTest.from_function(_run_authenticated)
+    app.session_state["ytbot_logged_in_account_id"] = "acc_ui_1"
     app.run(timeout=15)
     assert not app.exception
     assert any(b.label.startswith("✖️ ") for b in app.button)

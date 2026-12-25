@@ -587,6 +587,55 @@ class SqlBotRepository:
         self._executor.execute_batch(statements)
         return True
 
+    def reorder_queued_videos(
+        self,
+        ordered_video_ids: Sequence[str],
+        *,
+        account_id: str | None = None,
+    ) -> bool:
+        """Speichert eine neue Drag-and-Drop-Reihenfolge für wartende Videos eines Kontos."""
+        ordered = self.list_queued_chronological(limit=1000, account_id=account_id)
+        if not ordered:
+            return False
+
+        by_id = {item.id: item for item in ordered}
+        seen: set[str] = set()
+        new_order: list[VideoQueueItem] = []
+
+        for raw_id in ordered_video_ids:
+            vid = str(raw_id or "").strip()
+            if vid in by_id and vid not in seen:
+                new_order.append(by_id[vid])
+                seen.add(vid)
+
+        for item in ordered:
+            if item.id not in seen:
+                new_order.append(item)
+
+        if [item.id for item in new_order] == [item.id for item in ordered]:
+            return False
+
+        now = utc_now_iso()
+        if account_id is not None:
+            statements = [
+                (
+                    "UPDATE video_queue SET queue_order = ?, updated_at = ? "
+                    "WHERE id = ? AND account_id = ?",
+                    ((pos + 1) * 10, now, item.id, account_id),
+                )
+                for pos, item in enumerate(new_order)
+            ]
+        else:
+            statements = [
+                (
+                    "UPDATE video_queue SET queue_order = ?, updated_at = ? WHERE id = ?",
+                    ((pos + 1) * 10, now, item.id),
+                )
+                for pos, item in enumerate(new_order)
+            ]
+        self._executor.execute_batch(statements)
+        return True
+
     def delete_video(self, video_id: str) -> bool:
         """Löscht einen Queue-Eintrag dauerhaft aus `video_queue`."""
         res = self._executor.execute("DELETE FROM video_queue WHERE id = ?", (video_id,))

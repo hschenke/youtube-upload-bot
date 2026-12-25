@@ -285,27 +285,38 @@ def test_apptest_account_switcher_in_place_without_key_change(
 
         run_streamlit_app()
 
+    captured_dnd: list[tuple[str, list[str]]] = []
+    orig_render_dnd = ui_app.render_queue_view.__globals__["render_draggable_queue_list"]
+
+    def _spy_dnd(queued, scheduled_datetimes, settings, *, account_id):  # type: ignore[no-untyped-def]
+        captured_dnd.append((account_id, [v.filename for v in queued]))
+        return orig_render_dnd(queued, scheduled_datetimes, settings, account_id=account_id)
+
+    monkeypatch.setattr(
+        "src.ui.views.queue_view.render_draggable_queue_list",
+        _spy_dnd,
+    )
+
     ui_app._get_shared_repository.clear()
     app = AppTest.from_function(_run_app, default_timeout=20)
     app.session_state["ytbot_logged_in_account_id"] = "acc_a"
     app.run()
     assert not app.exception
     assert app.selectbox(key="ytbot_account_switcher").value == "acc_a"
-    assert any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+    assert captured_dnd[-1] == ("acc_a", ["alpha_only_clip.mp4"])
 
     app.selectbox(key="ytbot_account_switcher").set_value("acc_b")
     app.run()
     assert not app.exception
     assert app.session_state["ytbot_logged_in_account_id"] == "acc_b"
     assert app.selectbox(key="ytbot_account_switcher").value == "acc_b"
-    assert any("beta_only_clip.mp4" in m.value for m in app.markdown)
-    assert not any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+    assert captured_dnd[-1] == ("acc_b", ["beta_only_clip.mp4"])
 
     app.selectbox(key="ytbot_account_switcher").set_value("acc_a")
     app.run()
     assert not app.exception
     assert app.session_state["ytbot_logged_in_account_id"] == "acc_a"
     assert app.selectbox(key="ytbot_account_switcher").value == "acc_a"
-    assert any("alpha_only_clip.mp4" in m.value for m in app.markdown)
+    assert captured_dnd[-1] == ("acc_a", ["alpha_only_clip.mp4"])
 
     ui_app._get_shared_repository.clear()

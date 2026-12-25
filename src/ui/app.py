@@ -24,6 +24,7 @@ from src.storage.repository import SqlBotRepository, create_repository
 from src.ui.auth_view import clear_google_login_session, enforce_google_authentication
 from src.ui.busy_overlay import sync_busy_overlay
 from src.ui.cookie_bridge import flush_pending_cookie_sync, queue_cookie_set
+from src.ui.floating_top import render_floating_scroll_top
 from src.ui.nav_transition import render_nav_transition_bridge, render_page_marker
 from src.ui.state import (
     ensure_app_cache_version,
@@ -181,7 +182,11 @@ def _render_top_shell(
         vertical_alignment="center",
     )
     col_brand.markdown(
-        f'<div class="ytbot-brand">🎬 YouTube-Upload-Bot <span class="ytbot-ver">v{__version__}</span></div>',
+        f'<div class="ytbot-brand">'
+        f'<span class="ytbot-brand-mark" aria-hidden="true">▶</span>'
+        f'<span>YouTube-Upload-Bot</span>'
+        f'<span class="ytbot-ver">v{__version__}</span>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
@@ -444,4 +449,5 @@ def run_streamlit_app() -> None:
         __version__,
     )
     render_swr_poller()
+    render_floating_scroll_top()
     sync_busy_overlay()

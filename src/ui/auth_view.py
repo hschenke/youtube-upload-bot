@@ -109,6 +109,10 @@ def enforce_google_authentication(
     _, center_col, _ = st.columns([1, 2.2, 1])
     with center_col, st.container(border=True, key=gate_key):
         st.subheader("🎬 YouTube-Upload-Bot")
+        st.caption(
+            "Multi-Account Creator Studio: Videos sammeln, per Drag & Drop sortieren "
+            "und täglich automatisch auf YouTube veröffentlichen."
+        )
 
         if not settings.has_google_client_configured or not settings.has_oauth_encryption_configured:
             st.error(

@@ -5,13 +5,13 @@ from __future__ import annotations
 import html
 import shutil
 import tempfile
-from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import streamlit as st
 
-from src.config.constants import DEFAULT_STAGING_FOLDER_NAME, DRIVE_WEB_URL_TEMPLATE
+from src.config.constants import DEFAULT_STAGING_FOLDER_NAME
 from src.config.settings import AppSettings
 from src.domain.enums import RunStatus, TriggerSource, VideoQueueStatus
 from src.domain.exceptions import BotError
@@ -39,15 +39,12 @@ from src.security.sanitization import (
 from src.storage.repository import SqlBotRepository
 from src.ui.formatters import (
     format_bytes,
-    format_duration,
     format_iso_date_with_weekday,
     format_recorded_at,
-    format_resolution,
-    format_scheduled_upload_parts,
     format_status_badge,
-    normalize_thumbnail_data_uri,
 )
 from src.ui.nav_transition import render_page_skeleton_html
+from src.ui.queue_dnd import QueueDndEvent, render_draggable_queue_list
 from src.ui.state import (
     get_cached_queue_snapshot,
     invalidate_app_cache,
@@ -56,7 +53,7 @@ from src.ui.state import (
     invalidate_youtube_views_cache,
     peek_cached_queue_snapshot,
 )
-from src.worker.pipeline import ImportSummary, UploadPipelineService, is_video_short
+from src.worker.pipeline import ImportSummary, UploadPipelineService
 from src.worker.schedule import (
     compute_scheduled_upload_datetimes,
     get_local_today_str,
@@ -540,27 +537,38 @@ def _render_controls_card(
     settings: AppSettings,
     repository: SqlBotRepository,
     current_account: GoogleAccountRecord,
+    *,
+    status_area: Any = None,
 ) -> None:
     with st.container(border=True):
         st.subheader("⏱️ Upload & Steuerung")
 
         today_local = get_local_today_str(settings)
         if settings.auto_upload_enabled:
-            ran_note = " • ✅ Heute gelaufen" if settings.last_auto_upload_date == today_local else ""
-            st.caption(
-                f"⏰ Täglich {settings.daily_upload_time} ({settings.schedule_timezone}){ran_note}"
+            is_done_today = settings.last_auto_upload_date == today_local
+            pill_cls = "ytbot-schedule-pill ytbot-schedule-pill--done" if is_done_today else "ytbot-schedule-pill"
+            ran_note = " • ✅ Heute gelaufen" if is_done_today else ""
+            safe_time = html.escape(settings.daily_upload_time)
+            safe_tz = html.escape(settings.schedule_timezone)
+            st.markdown(
+                f'<div class="{pill_cls}">⏰ Täglich {safe_time} ({safe_tz}){ran_note}</div>',
+                unsafe_allow_html=True,
             )
         else:
-            st.caption("⏸️ Auto-Upload pausiert")
+            st.markdown(
+                '<div class="ytbot-schedule-pill ytbot-schedule-pill--paused">⏸️ Auto-Upload pausiert</div>',
+                unsafe_allow_html=True,
+            )
 
-        col_live, col_dry, col_sync = st.columns(3, vertical_alignment="center")
-        live_clicked = col_live.button(
+        live_clicked = st.button(
             "🚀 Nächstes Video jetzt hochladen",
             type="primary",
             width="stretch",
         )
+        col_dry, col_sync = st.columns(2, vertical_alignment="center")
         dry_clicked = col_dry.button(
-            "🧪 Testlauf (Dry-Run)",
+            "🧪 Dry-Run",
+            help="Testlauf (KI-Titel werden simuliert, kein Upload)",
             width="stretch",
         )
         sync_clicked = col_sync.button(
@@ -568,165 +576,106 @@ def _render_controls_card(
             width="stretch",
         )
 
-        # Status & Spinner IMMER über die gesamte Breite unterhalb der Button-Zeile ausgeben.
-        status_area = st.container()
+    # Status & Spinner IMMER über die gesamte Breite unterhalb der Button-/Bento-Zeile ausgeben.
+    target_status = status_area if status_area is not None else st.container()
 
-        if sync_clicked:
-            with status_area, st.spinner("Synchronisiere Google Drive Staging-Ordner..."):
-                try:
-                    scanned, missing = UploadPipelineService(
-                        settings,
-                        repository,
-                        account_id=current_account.account_id,
-                    ).sync_drive_queue()
-                    invalidate_queue_cache(current_account.account_id)
-                    _set_flash(
-                        "success",
-                        f"Drive-Sync OK: {scanned} Video(s) in Drive, {missing} fehlende bereinigt.",
-                    )
-                    st.rerun()
-                except BotError as exc:
-                    st.error(f"Drive-Sync fehlgeschlagen: {exc}")
-        elif live_clicked or dry_clicked:
-            with status_area:
-                spinner_text = (
-                    "Testlauf läuft (KI-Titel werden simuliert, kein Upload)..."
-                    if dry_clicked
-                    else "Lade nächstes Video mit KI-Metadaten auf YouTube hoch..."
+    if sync_clicked:
+        with target_status, st.spinner("Synchronisiere Google Drive Staging-Ordner..."):
+            try:
+                scanned, missing = UploadPipelineService(
+                    settings,
+                    repository,
+                    account_id=current_account.account_id,
+                ).sync_drive_queue()
+                invalidate_queue_cache(current_account.account_id)
+                _set_flash(
+                    "success",
+                    f"Drive-Sync OK: {scanned} Video(s) in Drive, {missing} fehlende bereinigt.",
                 )
-                with st.spinner(spinner_text):
-                    run = UploadPipelineService(
-                        settings,
-                        repository,
-                        account_id=current_account.account_id,
-                    ).run_scheduled_upload(
-                        dry_run=dry_clicked,
-                        trigger_source=TriggerSource.STREAMLIT,
-                    )
-                if dry_clicked:
-                    invalidate_history_cache(current_account.account_id)
-                else:
-                    invalidate_app_cache()
-                    invalidate_youtube_views_cache(current_account.account_id)
-                msg = f"Run `{run.run_id}` ({run.status.value}): {run.summary_message}"
-                if run.status == RunStatus.FAILED:
-                    st.error(msg)
-                elif run.status == RunStatus.EMPTY:
-                    st.warning(msg)
-                elif dry_clicked:
-                    st.success(msg)
-                else:
-                    _set_flash("success", msg)
-                    st.rerun()
+                st.rerun()
+            except BotError as exc:
+                st.error(f"Drive-Sync fehlgeschlagen: {exc}")
+    elif live_clicked or dry_clicked:
+        with target_status:
+            spinner_text = (
+                "Testlauf läuft (KI-Titel werden simuliert, kein Upload)..."
+                if dry_clicked
+                else "Lade nächstes Video mit KI-Metadaten auf YouTube hoch..."
+            )
+            with st.spinner(spinner_text):
+                run = UploadPipelineService(
+                    settings,
+                    repository,
+                    account_id=current_account.account_id,
+                ).run_scheduled_upload(
+                    dry_run=dry_clicked,
+                    trigger_source=TriggerSource.STREAMLIT,
+                )
+            if dry_clicked:
+                invalidate_history_cache(current_account.account_id)
+            else:
+                invalidate_app_cache()
+                invalidate_youtube_views_cache(current_account.account_id)
+            msg = f"Run `{run.run_id}` ({run.status.value}): {run.summary_message}"
+            if run.status == RunStatus.FAILED:
+                st.error(msg)
+            elif run.status == RunStatus.EMPTY:
+                st.warning(msg)
+            elif dry_clicked:
+                st.success(msg)
+            else:
+                _set_flash("success", msg)
+                st.rerun()
 
 
-def _render_queue_item_card(
-    video: VideoQueueItem,
-    position: int,
-    total_count: int,
-    scheduled_dt: datetime,
+def _handle_queue_dnd_event(
+    event: QueueDndEvent,
+    *,
     settings: AppSettings,
-) -> str | None:
-    """Rendert ein Queue-Video mit Thumbnail, Upload-Zeitpunkt, Tag-Skip, Verschieben & Löschen."""
-    action: str | None = None
-    with st.container(border=True):
-        col_thumb, col_info, col_actions = st.columns(
-            [0.9, 3.3, 1.3],
-            vertical_alignment="center",
+    repository: SqlBotRepository,
+    current_account: GoogleAccountRecord,
+    queued: list[VideoQueueItem],
+    today_local: str,
+    status_area: Any,
+) -> bool:
+    """Führt Drag-and-Drop-Reorder, Tag-Skip oder Löschen für die aktive Queue aus."""
+    if event.action_type == "reorder":
+        changed = repository.reorder_queued_videos(
+            event.ordered_ids,
+            account_id=current_account.account_id,
         )
-        with col_thumb:
-            thumb_uri = normalize_thumbnail_data_uri(video.thumbnail_b64)
-            if thumb_uri:
-                st.markdown(
-                    f'<img class="ytbot-queue-thumb" src="{thumb_uri}" loading="lazy" decoding="async" alt="" />',
-                    unsafe_allow_html=True,
-                )
-            else:
-                st.markdown('<div class="ytbot-thumb-placeholder">🎬</div>', unsafe_allow_html=True)
+        if changed:
+            invalidate_queue_cache(current_account.account_id)
+            st.toast("Reihenfolge gespeichert.", icon="✅")
+            st.rerun()
+        return False
 
-        with col_info:
-            if position == 1:
-                st.markdown('<span class="ytbot-next-badge">#1 - next</span>', unsafe_allow_html=True)
-            else:
-                st.markdown(
-                    f'<span class="ytbot-pos-badge">#{position}</span>',
-                    unsafe_allow_html=True,
-                )
+    if event.action_type == "skip_day":
+        repository.add_skipped_upload_date(
+            current_account.account_id,
+            event.date_iso,
+            min_keep_date=today_local,
+        )
+        invalidate_app_cache()
+        st.rerun()
+        return True
 
-            is_short = is_video_short(video)
-            format_label = "📱 Short" if is_short else "🖥️ Video"
-            loc_part = f" • 📍 {video.location_name}" if video.location_name else ""
-            recorded_text = format_recorded_at(
-                video.recorded_at,
-                tz_name=settings.schedule_timezone,
-            )
-            st.markdown(f"**{video.filename}**")
-            st.caption(
-                f"{format_label} • 📅 {recorded_text} • "
-                f"{format_resolution(video.width, video.height)} • "
-                f"{format_duration(video.duration_seconds)} • {format_bytes(video.size_bytes)}"
-                f"{loc_part}"
-            )
-            if settings.auto_upload_enabled:
-                upload_base, upload_countdown = format_scheduled_upload_parts(
-                    scheduled_dt,
-                    tz_name=settings.schedule_timezone,
-                )
-                u_txt, u_btn = st.columns([2.2, 1.1], vertical_alignment="center")
-                if upload_countdown is not None:
-                    upload_ts_ms = int(scheduled_dt.timestamp() * 1000)
-                    due_cls = " ytbot-upload-timer--due" if upload_countdown == "fällig" else ""
-                    timer_html = (
-                        f' <span class="ytbot-upload-timer{due_cls}" '
-                        f'data-ytbot-upload-ts="{upload_ts_ms}">'
-                        f"({html.escape(upload_countdown)})</span>"
-                    )
-                else:
-                    timer_html = ""
-                u_txt.markdown(
-                    f'<div class="ytbot-upload-line">⏰ Up: <strong>{html.escape(upload_base)}</strong>'
-                    f"{timer_html}</div>",
-                    unsafe_allow_html=True,
-                )
-                if u_btn.button(
-                    "⏭️ Tag überspringen",
-                    key=f"q_skipday_{video.id}",
-                    width="stretch",
-                ):
-                    action = "skip_day"
-            else:
-                st.caption("⏸️ Auto-Upload pausiert")
-
-        with col_actions:
-            drive_url = sanitize_display_url(
-                video.drive_web_url or DRIVE_WEB_URL_TEMPLATE.format(file_id=video.drive_file_id)
-            )
-            st.link_button("▶️ Öffnen", drive_url, width="stretch")
-            b_up, b_dn, b_del = st.columns(3)
-            if b_up.button(
-                "⬆️",
-                key=f"q_up_{video.id}",
-                disabled=position == 1,
-                help="Nach oben",
-                width="stretch",
-            ):
-                action = "up"
-            if b_dn.button(
-                "⬇️",
-                key=f"q_dn_{video.id}",
-                disabled=position == total_count,
-                help="Nach unten",
-                width="stretch",
-            ):
-                action = "down"
-            if b_del.button(
-                "🗑️",
-                key=f"q_del_{video.id}",
-                help="Löschen",
-                width="stretch",
-            ):
-                action = "delete"
-    return action
+    if event.action_type == "delete":
+        target_video = next((v for v in queued if v.id == event.video_id), None)
+        filename = target_video.filename if target_video is not None else event.video_id
+        with status_area, st.spinner(f"Lösche '{filename}'..."):
+            deleted = UploadPipelineService(
+                settings,
+                repository,
+                account_id=current_account.account_id,
+            ).delete_queued_video(event.video_id)
+        if deleted:
+            invalidate_queue_cache(current_account.account_id)
+            _set_flash("info", f"'{filename}' gelöscht.")
+            st.rerun()
+            return True
+        status_area.error("Video konnte nicht gelöscht werden.")
+    return False
 
 
 def _render_skipped_days_strip(
@@ -889,46 +838,29 @@ def _render_queue_list_card(
     if not queued:
         st.info("Keine Videos in der Warteschlange.")
     else:
+        st.markdown(
+            '<div class="ytbot-queue-hint">'
+            'Ziehen zum Sortieren • Klick auf Thumbnail öffnet das Video'
+            '</div>',
+            unsafe_allow_html=True,
+        )
         scheduled_datetimes = compute_scheduled_upload_datetimes(settings, len(queued))
-        pending_action: tuple[str, VideoQueueItem, datetime] | None = None
-        total = len(queued)
-        for idx, (video, sched_dt) in enumerate(zip(queued, scheduled_datetimes, strict=True), start=1):
-            action = _render_queue_item_card(video, idx, total, sched_dt, settings)
-            if action is not None:
-                pending_action = (action, video, sched_dt)
-
-        if pending_action is not None:
-            action_name, target_video, target_sched_dt = pending_action
-            if action_name in {"up", "down"}:
-                repository.move_queued_video(
-                    target_video.id,
-                    action_name,
-                    account_id=current_account.account_id,
-                )
-                invalidate_queue_cache(current_account.account_id)
-                st.rerun()
-            elif action_name == "skip_day":
-                target_iso = target_sched_dt.date().isoformat()
-                repository.add_skipped_upload_date(
-                    current_account.account_id,
-                    target_iso,
-                    min_keep_date=today_local,
-                )
-                invalidate_app_cache()
-                st.rerun()
-            elif action_name == "delete":
-                with queue_status, st.spinner(f"Lösche '{target_video.filename}'..."):
-                    deleted = UploadPipelineService(
-                        settings,
-                        repository,
-                        account_id=current_account.account_id,
-                    ).delete_queued_video(target_video.id)
-                if deleted:
-                    invalidate_queue_cache(current_account.account_id)
-                    _set_flash("info", f"'{target_video.filename}' gelöscht.")
-                    st.rerun()
-                else:
-                    queue_status.error("Video konnte nicht gelöscht werden.")
+        dnd_event = render_draggable_queue_list(
+            queued,
+            scheduled_datetimes,
+            settings,
+            account_id=current_account.account_id,
+        )
+        if dnd_event is not None:
+            _handle_queue_dnd_event(
+                dnd_event,
+                settings=settings,
+                repository=repository,
+                current_account=current_account,
+                queued=queued,
+                today_local=today_local,
+                status_area=queue_status,
+            )
 
         if (
             settings.auto_upload_enabled
@@ -1004,8 +936,17 @@ def render_queue_view(
     base_settings: AppSettings | None = None,
 ) -> None:
     _render_flash_banner()
-    _render_add_videos_card(settings, repository, current_account, accounts)
-    _render_controls_card(settings, repository, current_account)
+    col_add, col_ctrl = st.columns([1.15, 1.0], gap="medium", vertical_alignment="top")
+    action_status_area = st.container()
+    with col_add:
+        _render_add_videos_card(settings, repository, current_account, accounts)
+    with col_ctrl:
+        _render_controls_card(
+            settings,
+            repository,
+            current_account,
+            status_area=action_status_area,
+        )
     _render_queue_list_card(
         settings,
         repository,
