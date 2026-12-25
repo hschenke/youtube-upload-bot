@@ -39,7 +39,9 @@ _APP_CSS = """
     }
 
     header[data-testid="stHeader"] {
-        background: transparent !important;
+        background: rgba(10, 13, 20, 0.72) !important;
+        backdrop-filter: blur(8px);
+        -webkit-backdrop-filter: blur(8px);
     }
 
     section[data-testid="stSidebar"],
@@ -197,8 +199,8 @@ _APP_CSS = """
     /* Floating Back-to-Top button */
     #ytbot-scroll-top-btn {
         position: fixed;
-        right: calc(24px + env(safe-area-inset-right, 0px));
-        bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+        right: calc(20px + env(safe-area-inset-right, 0px));
+        bottom: calc(64px + env(safe-area-inset-bottom, 0px));
         z-index: 95;
         width: 44px;
         height: 44px;
@@ -430,6 +432,7 @@ _APP_CSS = """
         }
     }
 
+    [data-testid="stHeadingWithActionElements"] h3,
     div[data-testid="stSubheader"] h3,
     .stMarkdown h3 {
         font-size: var(--ytbot-text-heading) !important;
@@ -855,7 +858,7 @@ _APP_CSS = """
         }
         #ytbot-scroll-top-btn {
             right: calc(16px + env(safe-area-inset-right, 0px));
-            bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+            bottom: calc(58px + env(safe-area-inset-bottom, 0px));
         }
     }
 
